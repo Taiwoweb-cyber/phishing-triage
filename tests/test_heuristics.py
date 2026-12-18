@@ -130,3 +130,33 @@ def test_received_spf_fail_header_detected():
     )
     names = {f.name for f in run_heuristics(email, [])}
     assert "spf_fail" in names
+
+
+def test_credential_keywords_in_url_inspects_path_only():
+    email = _email(from_address="alice@example.com")
+    iocs = [
+        IOC(IOCType.URL, "https://external.net/article?next=/login", ["body_text"]),
+        IOC(IOCType.URL, "https://external.net/page#verify", ["body_text"]),
+    ]
+    names = {f.name for f in run_heuristics(email, iocs)}
+    assert "credential_keywords_in_url" not in names
+
+    iocs = [IOC(IOCType.URL, "https://external.net/account/verify?x=1#login", ["body_text"])]
+    findings = run_heuristics(email, iocs)
+    finding = next(f for f in findings if f.name == "credential_keywords_in_url")
+    assert any("external.net/account/verify" in item for item in finding.evidence)
+
+
+def test_credential_keywords_ignores_sender_registered_domain():
+    email = _email(from_address="user@mail.example.com")
+    iocs = [
+        IOC(IOCType.URL, "https://www.example.com/account/login", ["body_text"]),
+        IOC(IOCType.URL, "https://secure.example.com/verify?next=login", ["body_text"]),
+    ]
+    names = {f.name for f in run_heuristics(email, iocs)}
+    assert "credential_keywords_in_url" not in names
+
+    other_domain = _email(from_address="alice@example.com")
+    iocs = [IOC(IOCType.URL, "https://evil.net/login", ["body_text"])]
+    names = {f.name for f in run_heuristics(other_domain, iocs)}
+    assert "credential_keywords_in_url" in names

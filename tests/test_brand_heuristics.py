@@ -55,8 +55,8 @@ def test_default_brand_config_loads():
 @pytest.mark.parametrize(
     ("domain", "expected_snippet"),
     [
-        ("c0mpany-it.example.net", "company"),
-        ("paypa1-support.example.com", "paypal"),
+        ("c0mpany-it.com", "company"),
+        ("paypa1-support.com", "paypal"),
         ("rnicrosoft.com", "microsoft"),
         ("paypaI.com", "paypal"),
         ("g00gle-support.net", "google"),
@@ -76,27 +76,40 @@ def test_lookalike_sender_domain_flagged(domain, expected_snippet):
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "expected_snippet"),
     [
-        "https://paypa1-support.example.com/login",
-        "http://c0mpany-it.example.net/verify",
+        ("https://paypa1-support.com/login", "paypal"),
+        ("http://c0mpany-it.com/verify", "company"),
     ],
 )
-def test_lookalike_url_domain_flagged(url):
+def test_lookalike_url_domain_flagged(url, expected_snippet):
     email = _email(from_address="alice@example.com")
     iocs = [IOC(IOCType.URL, url, ["body_text"])]
     findings = run_heuristics(email, iocs)
     finding = _finding(findings, LOOKALIKE_FINDING_NAME)
     assert finding is not None
     assert finding.severity == "high"
-    assert any("example" in item for item in finding.evidence)
+    assert any(expected_snippet in item for item in finding.evidence)
 
 
 def test_domain_ioc_lookalike_flagged():
     email = _email(from_address="alice@example.com")
-    iocs = [IOC(IOCType.DOMAIN, "c0mpany-it.example.net", ["body_text"])]
+    iocs = [IOC(IOCType.DOMAIN, "c0mpany-it.com", ["body_text"])]
     findings = run_heuristics(email, iocs)
     assert _finding(findings, LOOKALIKE_FINDING_NAME) is not None
+
+
+@pytest.mark.parametrize(
+    "subdomain",
+    ["apply", "mail", "email", "news", "clicks", "paypa1-support", "c0mpany-it", "g00gle"],
+)
+def test_subdomain_labels_are_never_matched(subdomain):
+    domain = f"{subdomain}.example.com"
+    email = _email(from_address=f"alerts@{domain}")
+    url = f"https://{domain}/verify"
+    iocs = [IOC(IOCType.URL, url, ["body_text"]), IOC(IOCType.DOMAIN, domain, ["header:from"])]
+    findings = run_heuristics(email, iocs)
+    assert _finding(findings, LOOKALIKE_FINDING_NAME) is None
 
 
 def test_real_domains_never_flagged():
@@ -129,16 +142,38 @@ def test_benign_samples_stay_clean(benign_eml: Path):
         assert _finding(findings, DISPLAY_IMPERSONATION_FINDING_NAME) is None
 
 
-def test_reserved_domain_skips_brand_list_but_not_substitutions():
-    # Edit-distance-only and exact brand-list matches are skipped on reserved/allowlisted domains.
-    for address in ("x@gogle.example.com", "x@paypal.example.com", "x@gogle.test"):
-        findings = run_heuristics(_email(from_address=address), [])
+def test_reserved_domain_skips_brand_list_but_not_substitutions(tmp_path: Path):
+    config_path = tmp_path / "allowlist_brands.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "brands": [
+                    {"name": "Google", "keywords": ["google"], "domains": ["google.com"]},
+                ],
+                "common_words": ["company"],
+                "allowlist_domains": ["gogle.com", "g00gle.com", "google.net"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Edit-distance and exact brand-list matches are skipped on allowlisted/reserved domains.
+    for address in ("x@gogle.com", "x@google.net", "x@gogle.example.com", "x@paypal.example.com"):
+        findings = run_heuristics(
+            _email(from_address=address), [], brand_config_path=config_path
+        )
         assert _finding(findings, LOOKALIKE_FINDING_NAME) is None, address
 
-    # Digit/letter substitution lookalikes still fire on reserved/allowlisted domains.
-    for address in ("x@g00gle.example.com", "x@paypa1.example.com", "x@c0mpany-it.example.net"):
-        findings = run_heuristics(_email(from_address=address), [])
-        assert _finding(findings, LOOKALIKE_FINDING_NAME) is not None, address
+    # Digit/letter substitution lookalikes still fire on allowlisted domains.
+    for address in ("x@g00gle.com", "x@g00gle.example.com"):
+        findings = run_heuristics(
+            _email(from_address=address), [], brand_config_path=config_path
+        )
+        if "g00gle.example.com" in address:
+            # Subdomain labels are never matched (registered label is "example").
+            assert _finding(findings, LOOKALIKE_FINDING_NAME) is None, address
+        else:
+            assert _finding(findings, LOOKALIKE_FINDING_NAME) is not None, address
 
 
 def test_display_name_impersonation_flagged():

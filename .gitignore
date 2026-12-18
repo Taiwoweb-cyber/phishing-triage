@@ -5,3 +5,4 @@ __pycache__/
 samples/malicious_real/
 reports/
 eval/checkpoint.json
+samples/private/

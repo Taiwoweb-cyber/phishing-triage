@@ -48,6 +48,91 @@ def test_load_labels_requires_every_sample(tmp_path):
     ]
 
 
+def test_load_labels_recurses_and_reports_missing_labelled(tmp_path):
+    samples = tmp_path / "samples"
+    private = samples / "private"
+    private.mkdir(parents=True)
+    (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
+    (private / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
+    labels = tmp_path / "labels.csv"
+    labels.write_text(
+        "filename,label\na.eml,phishing\nprivate/b.eml,legit\n", encoding="utf-8"
+    )
+    loaded = eval_run.load_labels(labels, samples)
+    assert [(path.relative_to(samples).as_posix(), label) for path, label in loaded] == [
+        ("a.eml", "phishing"),
+        ("private/b.eml", "legit"),
+    ]
+
+    files, counts = eval_run.discover_samples(samples)
+    assert [path.name for path in files] == ["a.eml", "b.eml"]
+    assert counts == {".": 1, "private": 1}
+    lines = eval_run.folder_count_lines(samples, counts)
+    assert any("samples/: 1" in line for line in lines)
+    assert any("samples/private/: 1" in line for line in lines)
+
+    labels.write_text(
+        "filename,label\na.eml,phishing\nprivate/b.eml,legit\nprivate/ghost.eml,phishing\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="ghost.eml"):
+        eval_run.load_labels(labels, samples)
+
+
+def test_output_urls_truncated_and_query_strings_removed():
+    assert (
+        eval_run.truncate_url_for_output(
+            "https://user:pass@paypa1-support.com:8443/login/verify?token=secret#frag"
+        )
+        == "hxxps://paypa1-support[.]com/login"
+    )
+    assert (
+        eval_run.truncate_url_for_output("http://evil.co.uk/abcdefghijklmnopqrstuvwxyz?x=1")
+        == "hxxp://evil[.]co[.]uk/abcdefghijklmnopqrst"
+    )
+    assert (
+        eval_run.truncate_url_for_output("https://203[.]0[.]113[.]10/a/b?q=1")
+        == "hxxps://203[.]0[.]113[.]10/a"
+    )
+
+    sanitized = eval_run.sanitize_output_text(
+        "see https://sub.evil-example.com/account/verify?token=abc#frag, "
+        "hxxps://evil[.]example[.]com/reset?x=1 and example[.]org/path?y=2."
+    )
+    assert "token=abc" not in sanitized
+    assert "x=1" not in sanitized
+    assert "y=2" not in sanitized
+    assert "frag" not in sanitized
+    assert "hxxps://evil-example[.]com/account" in sanitized
+    assert "hxxps://example[.]com/reset" in sanitized
+    assert "example[.]org/path." in sanitized
+
+
+def test_main_reports_missing_labelled_file_and_folder_counts(tmp_path, capsys):
+    samples = tmp_path / "samples"
+    (samples / "private").mkdir(parents=True)
+    (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
+    (samples / "private" / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
+    labels = tmp_path / "labels.csv"
+    labels.write_text(
+        "filename,label\na.eml,phishing\nprivate/b.eml,legit\nprivate/ghost.eml,phishing\n",
+        encoding="utf-8",
+    )
+    code = eval_run.main(
+        [
+            "--labels", str(labels),
+            "--samples-dir", str(samples),
+            "--offline",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "samples/: 1" in captured.out
+    assert "samples/private/: 1" in captured.out
+    assert "ghost.eml" in captured.err
+    assert "not found" in captured.err
+
+
 def test_rate_limiter_persists_day_count_and_enforces_limits(tmp_path):
     now = [1000.0]
     sleeps: list[float] = []

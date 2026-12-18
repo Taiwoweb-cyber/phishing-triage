@@ -216,14 +216,15 @@ def _candidate_domains(email: ParsedEmail, iocs: list[IOC]) -> list[str]:
 
 
 def _host_tokens(host: str) -> list[str]:
-    subdomain, domain, _ = tld_parts(host)
-    labels = [label for label in f"{subdomain}.{domain}".split(".") if label]
+    """Tokenize only the registered domain label (tldextract's `domain`), never subdomains."""
+    _, domain, _ = tld_parts(host)
+    if not domain:
+        return []
     tokens: list[str] = []
-    for label in labels:
-        stripped = re.sub(r"[-_]", "", label)
-        if stripped:
-            tokens.append(stripped)
-        tokens.extend(part for part in re.split(r"[-_]", label) if part)
+    stripped = re.sub(r"[-_]", "", domain)
+    if stripped:
+        tokens.append(stripped)
+    tokens.extend(part for part in re.split(r"[-_]", domain) if part)
     seen: set[str] = set()
     unique: list[str] = []
     for token in tokens:
@@ -591,7 +592,10 @@ def run_heuristics(
         _, _, suffix = tld_parts(host)
         if suffix in SUSPICIOUS_TLDS:
             bad_tld_urls.append(ioc.value)
-        if CREDENTIAL_KEYWORDS.search(parsed.path + "?" + parsed.query):
+        if (
+            CREDENTIAL_KEYWORDS.search(parsed.path)
+            and not (from_domain and reg == from_domain)
+        ):
             credential_urls.append(ioc.value)
         if parsed.scheme.lower() == "http":
             http_urls.append(ioc.value)

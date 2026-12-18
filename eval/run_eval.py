@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ipaddress
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -31,8 +33,10 @@ if str(REPO_ROOT) not in sys.path:
 from phishing_triage.audit import AuditLogger
 from phishing_triage.cache import Store
 from phishing_triage.config import Settings, load_settings
+from phishing_triage.defang import defang_domain
 from phishing_triage.enrichment.urlhaus import UrlhausClient
 from phishing_triage.enrichment.virustotal import VirusTotalClient
+from phishing_triage.ioc import registered_domain
 from phishing_triage.models import EnrichmentResult
 from phishing_triage.pipeline import triage_file
 
@@ -230,9 +234,64 @@ class RateLimitedVtClient:
         return self._call("lookup_file_hash", sha256)
 
 
+def discover_samples(samples_dir: str | Path) -> tuple[list[Path], dict[str, int]]:
+    """Recursively find .eml files under samples_dir and count them per folder."""
+    root = Path(samples_dir)
+    if not root.is_dir():
+        raise ValueError(f"samples directory not found: {root}")
+    files = sorted(
+        (path for path in root.rglob("*") if path.is_file() and path.suffix.lower() == ".eml"),
+        key=lambda path: path.relative_to(root).as_posix(),
+    )
+    folder_counts: dict[str, int] = {}
+    for path in files:
+        folder = path.relative_to(root).parent.as_posix()
+        folder_counts[folder] = folder_counts.get(folder, 0) + 1
+    return files, folder_counts
+
+
+def folder_count_lines(samples_dir: str | Path, folder_counts: dict[str, int]) -> list[str]:
+    """Format per-folder sample counts, including samples/ and samples/private/."""
+    root_name = Path(samples_dir).name or str(samples_dir)
+    folders = sorted(set(folder_counts) | {".", "private"}, key=lambda f: (f != ".", f))
+    lines = ["Email files found per folder:"]
+    for folder in folders:
+        display = f"{root_name}/" if folder == "." else f"{root_name}/{folder}/"
+        lines.append(f"  {display}: {folder_counts.get(folder, 0)}")
+    return lines
+
+
 def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[Path, str]]:
-    """Load filename,label CSV and validate every .eml in samples_dir is labeled."""
-    label_map: dict[str, str] = {}
+    """Load filename,label CSV and validate all samples and labelled paths recursively."""
+    sample_files, _ = discover_samples(samples_dir)
+    root = Path(samples_dir)
+    by_relative = {
+        path.relative_to(root).as_posix(): path for path in sample_files
+    }
+    by_basename: dict[str, list[Path]] = {}
+    for path in sample_files:
+        by_basename.setdefault(path.name, []).append(path)
+    root_name = root.name
+
+    def resolve(filename: str) -> tuple[Path | None, bool]:
+        candidate = filename.strip().replace("\\", "/")
+        while candidate.startswith("./"):
+            candidate = candidate[2:]
+        for prefix in (f"{root_name}/", f"{root.as_posix().rstrip('/')}/"):
+            if candidate.startswith(prefix):
+                candidate = candidate[len(prefix) :]
+        if candidate in by_relative:
+            return by_relative[candidate], False
+        matches = by_basename.get(Path(candidate).name, [])
+        if len(matches) == 1:
+            return matches[0], False
+        if len(matches) > 1:
+            return None, True
+        return None, False
+
+    label_by_relative: dict[str, str] = {}
+    missing_labelled: list[str] = []
+    ambiguous_labelled: list[str] = []
     with Path(labels_path).open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames is None or not {"filename", "label"} <= set(reader.fieldnames):
@@ -246,13 +305,102 @@ def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[
                 raise ValueError(
                     f"invalid label {label!r} for {filename}; expected 'phishing' or 'legit'"
                 )
-            label_map[filename] = label
+            path, ambiguous = resolve(filename)
+            if path is None:
+                if ambiguous:
+                    ambiguous_labelled.append(filename)
+                else:
+                    missing_labelled.append(filename)
+                continue
+            label_by_relative[path.relative_to(root).as_posix()] = label
 
-    sample_files = sorted(Path(samples_dir).glob("*.eml"))
-    missing = [path.name for path in sample_files if path.name not in label_map]
-    if missing:
-        raise ValueError(f"labels file is missing samples: {', '.join(missing)}")
-    return [(path, label_map[path.name]) for path in sample_files]
+    if missing_labelled:
+        raise ValueError(
+            "labelled file(s) not found under samples directory: "
+            + ", ".join(missing_labelled)
+        )
+    if ambiguous_labelled:
+        raise ValueError(
+            "labelled file name(s) are ambiguous; use a relative path: "
+            + ", ".join(ambiguous_labelled)
+        )
+    unlabelled = [
+        path.relative_to(root).as_posix()
+        for path in sample_files
+        if path.relative_to(root).as_posix() not in label_by_relative
+    ]
+    if unlabelled:
+        raise ValueError(f"labels file is missing samples: {', '.join(unlabelled)}")
+    return [
+        (by_relative[relative], label_by_relative[relative])
+        for relative in sorted(label_by_relative)
+    ]
+
+
+_MAX_OUTPUT_PATH_CHARS = 20
+_URL_SCHEME_RE = re.compile(
+    r"(?:https?|hxxps?)://[^\s<>\"'`)]+",
+    re.IGNORECASE,
+)
+_BARE_URL_RE = re.compile(
+    r"(?<![\w@./-])(?:[A-Za-z0-9-]+(?:\[\.\]|\.))+[A-Za-z]{2,}(?::\d+)?"
+    r"(?:/[^\s<>\"'`)]*|[?#][^\s<>\"'`)]*)",
+    re.IGNORECASE,
+)
+
+
+def truncate_url_for_output(url: str, *, max_path_chars: int = _MAX_OUTPUT_PATH_CHARS) -> str:
+    """Reduce a URL to its defanged registered domain plus a short path, dropping query/fragment."""
+    raw = url.strip()
+    scheme_match = re.match(r"^(https?|hxxps?)://", raw, re.IGNORECASE)
+    scheme = ""
+    rest = raw
+    if scheme_match:
+        raw_scheme = scheme_match.group(1).lower()
+        scheme = "hxxps://" if raw_scheme in {"https", "hxxps"} else "hxxp://"
+        rest = raw[scheme_match.end() :]
+    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
+    if "/" in rest:
+        host_part, path_part = rest.split("/", 1)
+        path = "/" + path_part
+    else:
+        host_part, path = rest, ""
+    if "@" in host_part:
+        host_part = host_part.rsplit("@", 1)[1]
+    host_plain = host_part.replace("[.]", ".").strip(".").lower()
+    host_no_port = host_plain.split(":", 1)[0] if host_plain.count(":") == 1 else host_plain
+    try:
+        ipaddress.ip_address(host_no_port)
+        registrable = ""
+    except ValueError:
+        registrable = registered_domain(host_no_port)
+    display_host = defang_domain(registrable or host_no_port or host_plain)
+    display_path = ""
+    segments = [segment for segment in path.split("/") if segment]
+    if segments:
+        display_path = "/" + segments[0][:max_path_chars]
+    return f"{scheme}{display_host}{display_path}"
+
+
+def _strip_trailing_punctuation(token: str) -> tuple[str, str]:
+    trailing = ""
+    while token and token[-1] in ".,;:!?)]'\"":
+        trailing = token[-1] + trailing
+        token = token[:-1]
+    return token, trailing
+
+
+def _replace_url_match(match: re.Match[str]) -> str:
+    token, trailing = _strip_trailing_punctuation(match.group(0))
+    if not token:
+        return match.group(0)
+    return truncate_url_for_output(token) + trailing
+
+
+def sanitize_output_text(text: str) -> str:
+    """Truncate URLs in rendered output and remove query strings/fragments."""
+    text = _URL_SCHEME_RE.sub(_replace_url_match, text)
+    return _BARE_URL_RE.sub(_replace_url_match, text)
 
 
 def prediction_class(verdict: str) -> str:
@@ -375,7 +523,7 @@ def _misclassification_evidence(snapshot: dict[str, Any]) -> list[str]:
             "cited evidence: "
             + "; ".join(f"[{item.get('id')}] {item.get('text')}" for item in cited[:10])
         )
-    return evidence
+    return [sanitize_output_text(line) for line in evidence]
 
 
 def _build_mode_summary(
@@ -417,6 +565,7 @@ def run_evaluation(
     audit: AuditLogger,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
+    samples_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run all three evaluation modes, checkpointing each completed file.
 
@@ -463,7 +612,13 @@ def run_evaluation(
         if stopped_reason is not None:
             break
         for path, actual in examples:
-            key = _checkpoint_key(mode, model_name, offline, path.name)
+            display_name = path.name
+            if samples_dir is not None:
+                try:
+                    display_name = path.relative_to(samples_dir).as_posix()
+                except ValueError:
+                    pass
+            key = _checkpoint_key(mode, model_name, offline, display_name)
             snapshot = checkpoint.get(key)
             if snapshot is None:
                 try:
@@ -485,7 +640,7 @@ def run_evaluation(
                 snapshot = _snapshot_report(report)
                 checkpoint.put(key, snapshot)
             evaluations.append(
-                {"filename": path.name, "actual": actual, "snapshot": snapshot}
+                {"filename": display_name, "actual": actual, "snapshot": snapshot}
             )
         mode_summaries.append(
             _build_mode_summary(
@@ -580,8 +735,9 @@ def render_markdown(
     samples_dir: Path,
     db_path: Path,
     checkpoint_path: Path,
+    folder_counts: dict[str, int] | None = None,
 ) -> str:
-    """Render evaluation summary as markdown."""
+    """Render evaluation summary as markdown with URLs truncated and defanged."""
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     lines: list[str] = []
     lines.append("# Phishing Triage Evaluation Results")
@@ -589,6 +745,14 @@ def render_markdown(
     lines.append(f"- Generated: {generated}")
     lines.append(f"- Labels: `{labels_path}`")
     lines.append(f"- Samples directory: `{samples_dir}`")
+    if folder_counts is not None:
+        counts_text = "; ".join(
+            f"{Path(samples_dir).name}/{folder}/: {count}"
+            if folder != "."
+            else f"{Path(samples_dir).name}/: {count}"
+            for folder, count in sorted(folder_counts.items())
+        )
+        lines.append(f"- Files found per folder: {counts_text}")
     lines.append(f"- Full pipeline model: `{summary['model']}`")
     lines.append(f"- Offline mode: {summary['offline']}")
     lines.append(f"- Enrichment cache DB: `{db_path}`")
@@ -633,8 +797,9 @@ def render_markdown(
     lines.append("- Completed per-file results are checkpointed; rerun the same command after a quota stop.")
     if summary["offline"]:
         lines.append("- Offline mode skips network calls: cache-only enrichment and LLM fallback.")
+    lines.append("- Output URLs are truncated to the defanged registered domain plus a short path; query strings and fragments are omitted.")
     lines.append("")
-    return "\n".join(lines)
+    return sanitize_output_text("\n".join(lines))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -679,6 +844,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        _, folder_counts = discover_samples(args.samples_dir)
+        print("\n".join(folder_count_lines(args.samples_dir, folder_counts)))
         examples = load_labels(args.labels, args.samples_dir)
     except (OSError, ValueError) as exc:
         print(f"Error loading labels: {exc}", file=sys.stderr)
@@ -719,6 +886,7 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint=checkpoint,
         store=store,
         audit=audit,
+        samples_dir=args.samples_dir,
     )
     for mode_summary in summary["modes"]:
         # Expected total is known even if a quota stop cut a mode short.
@@ -731,6 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         samples_dir=args.samples_dir,
         db_path=settings.db_path,
         checkpoint_path=args.checkpoint,
+        folder_counts=folder_counts,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(markdown, encoding="utf-8")
