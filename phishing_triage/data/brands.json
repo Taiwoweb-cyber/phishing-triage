@@ -1,0 +1,42 @@
+{
+  "brands": [
+    {"name": "PayPal", "keywords": ["paypal"], "domains": ["paypal.com", "paypal.me"]},
+    {"name": "Microsoft", "keywords": ["microsoft", "office 365", "outlook", "onedrive"], "domains": ["microsoft.com", "office.com", "outlook.com", "live.com"]},
+    {"name": "Google", "keywords": ["google", "gmail"], "domains": ["google.com", "gmail.com", "googlemail.com"]},
+    {"name": "Apple", "keywords": ["apple", "icloud"], "domains": ["apple.com", "icloud.com"]},
+    {"name": "Amazon", "keywords": ["amazon"], "domains": ["amazon.com", "amazon.co.uk", "amazon.de"]},
+    {"name": "DHL", "keywords": ["dhl"], "domains": ["dhl.com", "dhl.de"]},
+    {"name": "Chase", "keywords": ["chase", "chase bank"], "domains": ["chase.com"]},
+    {"name": "Bank of America", "keywords": ["bank of america", "bankofamerica"], "domains": ["bankofamerica.com"]},
+    {"name": "Wells Fargo", "keywords": ["wells fargo", "wellsfargo"], "domains": ["wellsfargo.com"]},
+    {"name": "Citibank", "keywords": ["citibank", "citi"], "domains": ["citibank.com", "citi.com"]},
+    {"name": "HSBC", "keywords": ["hsbc"], "domains": ["hsbc.com", "hsbc.co.uk"]},
+    {"name": "Barclays", "keywords": ["barclays"], "domains": ["barclays.com", "barclays.co.uk"]},
+    {"name": "US Bank", "keywords": ["us bank", "usbank"], "domains": ["usbank.com"]},
+    {"name": "Capital One", "keywords": ["capital one", "capitalone"], "domains": ["capitalone.com"]},
+    {"name": "PNC", "keywords": ["pnc"], "domains": ["pnc.com"]},
+    {"name": "Santander", "keywords": ["santander"], "domains": ["santander.com"]}
+  ],
+  "common_words": [
+    "company",
+    "support",
+    "account",
+    "secure",
+    "security",
+    "billing",
+    "invoice",
+    "payment",
+    "login",
+    "signin",
+    "verify",
+    "service",
+    "update",
+    "payroll",
+    "banking",
+    "wallet",
+    "password",
+    "customer"
+  ],
+  "allowlist_domains": ["example.com", "example.org", "example.net"],
+  "reserved_tlds": ["example", "test", "invalid", "localhost"]
+}

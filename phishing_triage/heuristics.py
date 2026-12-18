@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlparse
 
 from .ioc import find_domains, registered_domain, tld_parts
@@ -12,6 +17,25 @@ MALICIOUS_THRESHOLD = 60
 SUSPICIOUS_THRESHOLD = 20
 INJECTION_FINDING_NAME = "prompt_injection_attempt"
 INJECTION_POINTS = 40
+LOOKALIKE_FINDING_NAME = "lookalike_domain"
+DISPLAY_IMPERSONATION_FINDING_NAME = "display_name_impersonation"
+BRAND_HEURISTIC_POINTS = 35
+DEFAULT_BRAND_CONFIG_PATH = Path(__file__).resolve().parent / "data" / "brands.json"
+_BASE_ALLOWLIST_DOMAINS = frozenset({"example.com", "example.org", "example.net"})
+_BASE_RESERVED_TLDS = frozenset({"example", "test", "invalid", "localhost"})
+_DIGIT_SUBSTITUTIONS = {
+    "0": ("o",),
+    "1": ("l", "i"),
+    "2": ("z",),
+    "3": ("e",),
+    "4": ("a",),
+    "5": ("s",),
+    "6": ("g",),
+    "7": ("t",),
+    "8": ("b",),
+    "9": ("g",),
+}
+_LETTER_SUBSTITUTIONS = (("rn", "m"), ("vv", "w"))
 INJECTION_PATTERNS = (
     re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
     re.compile(r"\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
@@ -58,6 +82,277 @@ URGENCY_PHRASES = (
 _DOUBLE_EXT_RE = re.compile(
     r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|txt)\.[a-z0-9]{2,4}$", re.IGNORECASE
 )
+
+
+@dataclass(frozen=True)
+class BrandEntry:
+    name: str
+    keywords: tuple[str, ...]
+    domains: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BrandConfig:
+    brands: tuple[BrandEntry, ...] = ()
+    common_words: frozenset[str] = frozenset()
+    allowlist_domains: frozenset[str] = _BASE_ALLOWLIST_DOMAINS
+    reserved_tlds: frozenset[str] = _BASE_RESERVED_TLDS
+
+
+@lru_cache(maxsize=8)
+def _load_brand_config(path_str: str) -> BrandConfig:
+    data = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    brands = tuple(
+        BrandEntry(
+            name=str(entry.get("name", "")).strip(),
+            keywords=tuple(
+                str(keyword).strip().lower()
+                for keyword in entry.get("keywords", [])
+                if str(keyword).strip()
+            ),
+            domains=tuple(
+                str(domain).strip().lower().strip(".")
+                for domain in entry.get("domains", [])
+                if str(domain).strip()
+            ),
+        )
+        for entry in data.get("brands", [])
+        if str(entry.get("name", "")).strip()
+    )
+    return BrandConfig(
+        brands=brands,
+        common_words=frozenset(
+            str(word).strip().lower()
+            for word in data.get("common_words", [])
+            if str(word).strip()
+        ),
+        allowlist_domains=_BASE_ALLOWLIST_DOMAINS
+        | frozenset(
+            str(domain).strip().lower().strip(".")
+            for domain in data.get("allowlist_domains", [])
+            if str(domain).strip()
+        ),
+        reserved_tlds=_BASE_RESERVED_TLDS
+        | frozenset(
+            str(tld).strip().lower().strip(".")
+            for tld in data.get("reserved_tlds", [])
+            if str(tld).strip()
+        ),
+    )
+
+
+def load_brand_config(path: str | Path | None = None) -> BrandConfig:
+    """Load the configurable brand/domain lookalike list from JSON."""
+    config_path = Path(path) if path is not None else DEFAULT_BRAND_CONFIG_PATH
+    return _load_brand_config(str(config_path))
+
+
+def _substitution_variants(token: str) -> set[str]:
+    """Return normalized variants of token after leetspeak/confusable substitutions."""
+    variants = {token}
+    for index, char in enumerate(token):
+        replacements = _DIGIT_SUBSTITUTIONS.get(char)
+        if not replacements:
+            continue
+        expanded: set[str] = set()
+        for variant in variants:
+            for replacement in replacements:
+                expanded.add(f"{variant[:index]}{replacement}{variant[index + 1:]}")
+        variants = expanded
+    results: set[str] = set()
+    for variant in variants:
+        results.add(variant)
+        for pattern, replacement in _LETTER_SUBSTITUTIONS:
+            if pattern in variant:
+                results.add(variant.replace(pattern, replacement))
+    # Lowercasing folds uppercase "I" into "l"; treat i/l as confusable.
+    results.update(variant.replace("i", "l") for variant in list(results) if "i" in variant)
+    results.discard(token)
+    return results
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    previous = list(range(len(b) + 1))
+    for i, char_a in enumerate(a, start=1):
+        current = [i]
+        for j, char_b in enumerate(b, start=1):
+            current.append(
+                min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (char_a != char_b),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _domain_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith(f".{domain}")
+
+
+def _candidate_domains(email: ParsedEmail, iocs: list[IOC]) -> list[str]:
+    hosts: list[str] = []
+
+    def add(value: str) -> None:
+        host = value.strip().strip(".").lower()
+        if host and host not in hosts:
+            hosts.append(host)
+
+    if "@" in email.from_address:
+        add(email.from_address.rsplit("@", 1)[1])
+    for ioc in iocs:
+        if ioc.type is IOCType.DOMAIN:
+            add(ioc.value)
+        elif ioc.type is IOCType.URL:
+            add(urlparse(ioc.value).hostname or "")
+    return hosts
+
+
+def _host_tokens(host: str) -> list[str]:
+    subdomain, domain, _ = tld_parts(host)
+    labels = [label for label in f"{subdomain}.{domain}".split(".") if label]
+    tokens: list[str] = []
+    for label in labels:
+        stripped = re.sub(r"[-_]", "", label)
+        if stripped:
+            tokens.append(stripped)
+        tokens.extend(part for part in re.split(r"[-_]", label) if part)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for token in tokens:
+        if token not in seen:
+            seen.add(token)
+            unique.append(token)
+    return unique
+
+
+def _is_reserved_or_allowlisted(host: str, config: BrandConfig) -> bool:
+    if any(_domain_matches(host, domain) for domain in config.allowlist_domains):
+        return True
+    _, _, suffix = tld_parts(host)
+    return suffix.lower() in config.reserved_tlds
+
+
+def _closest_brand_stem(token: str, brand_stems: set[str]) -> tuple[str, int] | None:
+    best: tuple[str, int] | None = None
+    for stem in sorted(brand_stems):
+        max_distance = 2 if len(stem) >= 5 else 1
+        distance = _levenshtein(token, stem)
+        if distance < 1 or distance > max_distance:
+            continue
+        if best is None or distance < best[1]:
+            best = (stem, distance)
+    return best
+
+
+def detect_lookalike_domains(
+    email: ParsedEmail,
+    iocs: list[IOC],
+    config: BrandConfig | None = None,
+) -> list[str]:
+    """Return evidence for sender/URL domains imitating brands or common words.
+
+    Real brand domains are never flagged. Reserved/allowlisted domains skip the
+    brand-list (exact/edit-distance) check but still undergo substitution checks.
+    """
+    config = config or load_brand_config()
+    brand_stems: set[str] = set()
+    for brand in config.brands:
+        for domain in brand.domains:
+            stem = domain.split(".", 1)[0]
+            if stem:
+                brand_stems.add(stem)
+    real_domains = [domain for brand in config.brands for domain in brand.domains]
+
+    evidence: list[str] = []
+    for host in _candidate_domains(email, iocs):
+        try:
+            ipaddress.ip_address(host)
+            continue
+        except ValueError:
+            pass
+        if not registered_domain(host):
+            continue
+        if any(_domain_matches(host, domain) for domain in real_domains):
+            continue
+        reserved = _is_reserved_or_allowlisted(host, config)
+        for token in _host_tokens(host):
+            if len(token) < 3:
+                continue
+            variants = _substitution_variants(token)
+            brand_variant = next((v for v in sorted(variants) if v in brand_stems), None)
+            if brand_variant is not None:
+                evidence.append(
+                    f"{host}: '{token}' imitates brand '{brand_variant}' via character substitution"
+                )
+                break
+            word_variant = next((v for v in sorted(variants) if v in config.common_words), None)
+            if word_variant is not None:
+                evidence.append(
+                    f"{host}: '{token}' imitates common word '{word_variant}' via character substitution"
+                )
+                break
+            if reserved:
+                continue
+            if token in brand_stems:
+                evidence.append(f"{host}: uses brand name '{token}' on a non-brand domain")
+                break
+            close = _closest_brand_stem(token, brand_stems)
+            if close is not None:
+                stem, distance = close
+                evidence.append(
+                    f"{host}: '{token}' is edit distance {distance} from brand '{stem}'"
+                )
+                break
+        if len(evidence) >= 10:
+            break
+    return evidence
+
+
+def _contains_keyword(text: str, keyword: str) -> bool:
+    keyword = keyword.strip().lower()
+    if not keyword:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", text))
+
+
+def detect_display_name_impersonation(
+    email: ParsedEmail,
+    config: BrandConfig | None = None,
+) -> list[str]:
+    """Return evidence when the From display name uses a brand outside its real domains."""
+    config = config or load_brand_config()
+    display = email.from_display.strip()
+    if not display or "@" not in email.from_address:
+        return []
+    sender_domain = email.from_address.rsplit("@", 1)[1].strip().strip(".").lower()
+    if not sender_domain:
+        return []
+
+    display_lower = display.lower()
+    matched: list[str] = []
+    for brand in config.brands:
+        keywords = (brand.name, *brand.keywords)
+        if not any(_contains_keyword(display_lower, keyword) for keyword in keywords):
+            continue
+        if any(_domain_matches(sender_domain, domain) for domain in brand.domains):
+            continue
+        if brand.name not in matched:
+            matched.append(brand.name)
+    if not matched:
+        return []
+    return [
+        f"Display name: {display}",
+        f"From address: {email.from_address}",
+        f"Brand(s) not matching sender domain: {', '.join(matched)}",
+    ]
 
 
 def _auth_failures(headers: list[str]) -> dict[str, str]:
@@ -124,9 +419,15 @@ def detect_prompt_injection(email: ParsedEmail) -> list[str]:
     return evidence
 
 
-def run_heuristics(email: ParsedEmail, iocs: list[IOC]) -> list[HeuristicFinding]:
+def run_heuristics(
+    email: ParsedEmail,
+    iocs: list[IOC],
+    *,
+    brand_config_path: str | Path | None = None,
+) -> list[HeuristicFinding]:
     """Run baseline heuristics and return weighted findings."""
     findings: list[HeuristicFinding] = []
+    brand_config = load_brand_config(brand_config_path)
 
     injection_evidence = detect_prompt_injection(email)
     if injection_evidence:
@@ -198,6 +499,22 @@ def run_heuristics(email: ParsedEmail, iocs: list[IOC]) -> list[HeuristicFinding
                     "Display name mentions a domain different from the From domain.",
                     [f"{email.from_display} <{email.from_address}>"],
                 )
+
+    lookalike_evidence = detect_lookalike_domains(email, iocs, brand_config)
+    if lookalike_evidence:
+        _add(
+            findings, LOOKALIKE_FINDING_NAME, "high", BRAND_HEURISTIC_POINTS,
+            "Sender or URL domain imitates a known brand or common word.",
+            lookalike_evidence[:10],
+        )
+    impersonation_evidence = detect_display_name_impersonation(email, brand_config)
+    if impersonation_evidence:
+        _add(
+            findings, DISPLAY_IMPERSONATION_FINDING_NAME, "high", BRAND_HEURISTIC_POINTS,
+            "From display name references a known brand but the sending domain is not "
+            "one of that brand's real domains.",
+            impersonation_evidence,
+        )
 
     dangerous = []
     archives = []
