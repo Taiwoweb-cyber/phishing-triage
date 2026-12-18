@@ -4,3 +4,4 @@ __pycache__/
 *.sqlite
 samples/malicious_real/
 reports/
+eval/checkpoint.json

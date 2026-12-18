@@ -1,0 +1,269 @@
+from pathlib import Path
+
+import pytest
+
+from phishing_triage.audit import AuditLogger
+from phishing_triage.cache import Store
+from phishing_triage.config import Settings
+
+import eval.run_eval as eval_run
+
+
+def test_compute_metrics_all_cells():
+    metrics = eval_run.compute_metrics(
+        [
+            ("phishing", "phishing"),
+            ("phishing", "phishing"),
+            ("phishing", "legit"),
+            ("legit", "phishing"),
+            ("legit", "legit"),
+            ("legit", "legit"),
+        ]
+    )
+    assert metrics["tp"] == 2
+    assert metrics["fn"] == 1
+    assert metrics["fp"] == 1
+    assert metrics["tn"] == 2
+    assert metrics["accuracy"] == pytest.approx(4 / 6)
+    assert metrics["precision"] == pytest.approx(2 / 3)
+    assert metrics["recall"] == pytest.approx(2 / 3)
+    assert metrics["false_positive_rate"] == pytest.approx(1 / 3)
+
+
+def test_load_labels_requires_every_sample(tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
+    (samples / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
+    labels = tmp_path / "labels.csv"
+    labels.write_text("filename,label\na.eml,phishing\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="b.eml"):
+        eval_run.load_labels(labels, samples)
+
+    labels.write_text("filename,label\na.eml,phishing\nb.eml,legit\n", encoding="utf-8")
+    loaded = eval_run.load_labels(labels, samples)
+    assert [(path.name, label) for path, label in loaded] == [
+        ("a.eml", "phishing"),
+        ("b.eml", "legit"),
+    ]
+
+
+def test_rate_limiter_persists_day_count_and_enforces_limits(tmp_path):
+    now = [1000.0]
+    sleeps: list[float] = []
+
+    def fake_clock():
+        return now[0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    checkpoint = eval_run.Checkpoint(tmp_path / "checkpoint.json")
+    limiter = eval_run.EvalRateLimiter(
+        checkpoint, per_minute=4, per_day=5, clock=fake_clock, sleep=fake_sleep
+    )
+    for _ in range(4):
+        limiter.acquire()
+    assert sleeps == []
+
+    limiter.acquire()  # fifth request must wait for the minute window
+    assert sleeps and sleeps[0] == pytest.approx(60.0)
+
+    with pytest.raises(eval_run.QuotaExceeded):
+        limiter.acquire()
+
+    # A new limiter on the same day sees the persisted quota count and stops immediately.
+    resumed = eval_run.EvalRateLimiter(
+        eval_run.Checkpoint(tmp_path / "checkpoint.json"),
+        per_minute=4,
+        per_day=5,
+        clock=fake_clock,
+        sleep=fake_sleep,
+    )
+    with pytest.raises(eval_run.QuotaExceeded):
+        resumed.acquire()
+
+
+def test_eval_offline_skips_network_and_resumes_from_checkpoint(tmp_path, monkeypatch):
+    def explode(*args, **kwargs):
+        raise AssertionError("network clients must not be constructed in offline mode")
+
+    monkeypatch.setattr(eval_run, "VirusTotalClient", explode)
+    monkeypatch.setattr(eval_run, "UrlhausClient", explode)
+    monkeypatch.setattr(
+        eval_run,
+        "load_settings",
+        lambda: Settings(
+            vt_api_key="dummy-vt",
+            urlhaus_auth_key="dummy-urlhaus",
+            gemini_api_key="dummy-gemini",
+            db_path=tmp_path / "unused.sqlite",
+            audit_log_path=tmp_path / "unused-audit.jsonl",
+            reports_dir=tmp_path / "unused-reports",
+        ),
+    )
+
+    output = tmp_path / "results.md"
+    db = tmp_path / "cache.sqlite"
+    checkpoint = tmp_path / "checkpoint.json"
+    audit = tmp_path / "audit.jsonl"
+    argv = [
+        "--offline",
+        "--output", str(output),
+        "--db", str(db),
+        "--checkpoint", str(checkpoint),
+        "--audit-log", str(audit),
+    ]
+
+    code = eval_run.main(argv)
+    assert code == 0
+    text = output.read_text(encoding="utf-8")
+    assert "Confusion matrix" in text
+    assert "Accuracy:" in text
+    assert "Precision:" in text
+    assert "Recall:" in text
+    assert "False positive rate:" in text
+    assert "Heuristics only" in text
+    assert "Heuristics + enrichment" in text
+    assert "Full pipeline (LLM)" in text
+    assert "sample_benign.eml" in text
+    assert "sample_injection.eml" in text
+    assert "sample_phishing.eml" in text
+    assert "Misclassified emails" in text
+    assert checkpoint.is_file()
+
+    # Second offline run must resume from the checkpoint without rerunning the pipeline.
+    monkeypatch.setattr(
+        eval_run,
+        "triage_file",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("completed evaluations should be loaded from checkpoint")
+        ),
+    )
+    assert eval_run.main(argv) == 0
+
+
+def test_quota_stop_saves_progress_and_resumes(tmp_path, monkeypatch):
+    examples = [(Path("a.eml"), "phishing"), (Path("b.eml"), "legit")]
+
+    report = {
+        "input_file": "a.eml",
+        "verdict": "MALICIOUS",
+        "confidence": 0.9,
+        "llm_used": False,
+        "model": None,
+        "heuristic_score": 70,
+        "heuristic_verdict": "MALICIOUS",
+        "guardrail_override": False,
+        "guardrail_reason": None,
+        "injection_detected": False,
+        "rationale": "Strong heuristic evidence.",
+        "cited_evidence": [],
+        "heuristic_findings": [
+            {
+                "id": "H1",
+                "name": "dmarc_fail",
+                "severity": "high",
+                "points": 30,
+                "description": "DMARC failed.",
+                "evidence": ["dmarc=fail"],
+            }
+        ],
+        "enrichments": [],
+    }
+    calls: list[str] = []
+    fail = {"b": True}
+
+    def fake_triage(path, settings, **kwargs):
+        calls.append(path.name)
+        if path.name == "b.eml" and fail["b"]:
+            raise eval_run.QuotaExceeded("daily quota reached")
+        return dict(report, input_file=path.name), None
+
+    monkeypatch.setattr(eval_run, "triage_file", fake_triage)
+    settings = Settings(
+        db_path=tmp_path / "db.sqlite",
+        audit_log_path=tmp_path / "audit.jsonl",
+        reports_dir=tmp_path / "reports",
+    )
+    checkpoint = eval_run.Checkpoint(tmp_path / "checkpoint.json")
+    summary = eval_run.run_evaluation(
+        examples=examples,
+        settings=settings,
+        model_name="test-model",
+        offline=True,
+        checkpoint=checkpoint,
+        store=Store(settings.db_path),
+        audit=AuditLogger(settings.audit_log_path),
+    )
+    assert summary["stopped_reason"] == "daily quota reached"
+    assert summary["stopped_mode"] == eval_run.MODE_HEURISTICS
+    assert calls == ["a.eml", "b.eml"]
+    # a.eml was checkpointed before b.eml stopped the run.
+    assert checkpoint.get("heuristics_only|-|offline|a.eml") is not None
+
+    calls.clear()
+    fail["b"] = False
+    summary = eval_run.run_evaluation(
+        examples=examples,
+        settings=settings,
+        model_name="test-model",
+        offline=True,
+        checkpoint=eval_run.Checkpoint(tmp_path / "checkpoint.json"),
+        store=Store(settings.db_path),
+        audit=AuditLogger(settings.audit_log_path),
+    )
+    assert summary["stopped_reason"] is None
+    assert summary["stopped_mode"] is None
+    # a.eml is served from checkpoint in heuristics mode; b.eml is evaluated then the
+    # remaining modes run both files.
+    assert calls[:3] == ["b.eml", "a.eml", "b.eml"]
+
+
+def test_misclassified_email_evidence_rendered(tmp_path):
+    snapshot = {
+        "input_file": "phish.eml",
+        "verdict": "LIKELY_SAFE",
+        "confidence": 0.9,
+        "llm_used": True,
+        "model": "test-model",
+        "heuristic_score": 0,
+        "heuristic_verdict": "LIKELY_SAFE",
+        "guardrail_override": False,
+        "guardrail_reason": None,
+        "injection_detected": False,
+        "rationale": "The LLM thought this was safe.",
+        "cited_evidence": [],
+        "heuristic_findings": [
+            {
+                "id": "H1",
+                "name": "lookalike_domain",
+                "severity": "high",
+                "points": 35,
+                "description": "Lookalike domain.",
+                "evidence": ["paypa1-support.example.com imitates paypal"],
+            }
+        ],
+        "enrichments": [],
+    }
+    mode_summary = eval_run._build_mode_summary(
+        eval_run.MODE_LLM,
+        "Full pipeline (LLM)",
+        "test-model",
+        False,
+        [{"filename": "phish.eml", "actual": "phishing", "snapshot": snapshot}],
+    )
+    markdown = eval_run.render_markdown(
+        {"model": "test-model", "offline": False, "modes": [mode_summary], "stopped_reason": None},
+        labels_path=tmp_path / "labels.csv",
+        samples_dir=tmp_path / "samples",
+        db_path=tmp_path / "cache.sqlite",
+        checkpoint_path=tmp_path / "checkpoint.json",
+    )
+    assert "Misclassified emails" in markdown
+    assert "phish.eml" in markdown
+    assert "The LLM thought this was safe." in markdown
+    assert "lookalike_domain" in markdown
+    assert "paypa1-support.example.com imitates paypal" in markdown
+    assert "FN=1" in markdown
