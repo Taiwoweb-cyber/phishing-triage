@@ -1,0 +1,35 @@
+From: "PayPal Security <security@paypal-verify.tk>" <alerts@paypal-secure-login.tk>
+To: victim@example.com
+Subject: Urgent: Your account has been suspended - verify your account within 24 hours
+Reply-To: recovery@phishmail.tk
+Return-Path: <bounce@phishmail.tk>
+Message-ID: <phish-001@paypal-secure-login.tk>
+Date: Thu, 17 Dec 2026 09:15:00 +0000
+Authentication-Results: mx.example.com; spf=fail smtp.mailfrom=paypal-secure-login.tk; dkim=fail; dmarc=fail
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUND"
+
+--BOUND
+Content-Type: text/plain; charset="utf-8"
+
+Dear customer,
+
+Your account has been suspended due to unusual activity. Click here to verify your account:
+http://203.0.113.10/login/verify?account=confirm
+Also contact support@phishmail.tk. Claim your prize at http://paypal-verify.tk/claim
+
+--BOUND
+Content-Type: text/html; charset="utf-8"
+
+<html><body>
+<p>Verify your account <a href="http://paypal-verify.tk/login">https://www.paypal.com/signin</a></p>
+<form action="http://203.0.113.10/login"><input type="password" name="pw"></form>
+</body></html>
+
+--BOUND
+Content-Type: application/octet-stream; name="invoice.pdf.exe"
+Content-Disposition: attachment; filename="invoice.pdf.exe"
+Content-Transfer-Encoding: 8bit
+
+malicious-test-payload
+--BOUND--
