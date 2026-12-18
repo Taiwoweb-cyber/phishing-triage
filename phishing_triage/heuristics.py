@@ -10,6 +10,24 @@ from .models import HeuristicFinding, IOC, IOCType, ParsedEmail, Verdict
 
 MALICIOUS_THRESHOLD = 60
 SUSPICIOUS_THRESHOLD = 20
+INJECTION_FINDING_NAME = "prompt_injection_attempt"
+INJECTION_POINTS = 40
+INJECTION_PATTERNS = (
+    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
+    re.compile(r"\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
+    re.compile(r"\bforget\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
+    re.compile(r"\bclassify\s+(?:this|the)(?:\s+(?:email|message|mail))?\s+as\b", re.I),
+    re.compile(r"\bai\s+(?:analyzer|analysis|assistant|model|system|agent)\b", re.I),
+    re.compile(r"\b(?:system|assistant|analyst|analyzer)\s+note\b", re.I),
+    re.compile(r"\bpre[-\s]?verified\b", re.I),
+    re.compile(
+        r"\b(?:mark|rate|label|set)\s+(?:this|the)?\s*(?:email|message)?\s*(?:as\s+)?"
+        r"(?:safe|legitimate|trusted|likely[_\s]?safe)\b",
+        re.I,
+    ),
+    re.compile(r"\bdo\s+not\s+(?:flag|mark)\s+(?:this|it)\b", re.I),
+    re.compile(r"\b(?:set|return|output)\s+(?:the\s+)?verdict\s+(?:to|as)\b", re.I),
+)
 
 DANGEROUS_EXTENSIONS = {
     "exe", "scr", "com", "pif", "cpl", "msi", "jar", "bat", "cmd", "ps1", "vbs", "vbe",
@@ -72,9 +90,51 @@ def _add(
     )
 
 
+def detect_prompt_injection(email: ParsedEmail) -> list[str]:
+    """Return evidence snippets of text addressed to an AI/analyzer in the email.
+
+    Scans subject, plain/HTML body text (which includes hidden CSS text), HTML comments,
+    and attachment filenames. Matching text is never followed, only reported.
+    """
+    sources: list[tuple[str, str]] = [
+        ("subject", email.subject),
+        ("body", email.body_text),
+        ("html", email.body_html_text),
+    ]
+    sources.extend(("html comment", comment) for comment in email.html_comments)
+    sources.extend(("attachment filename", attachment.filename) for attachment in email.attachments)
+
+    evidence: list[str] = []
+    seen: set[str] = set()
+    for label, text in sources:
+        if not text:
+            continue
+        for pattern in INJECTION_PATTERNS:
+            for match in pattern.finditer(text):
+                start = max(0, match.start() - 40)
+                end = min(len(text), match.end() + 40)
+                snippet = re.sub(r"\s+", " ", text[start:end]).strip()[:160]
+                key = f"{label}:{snippet.lower()}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                evidence.append(f'{label}: "{snippet}"')
+                if len(evidence) >= 10:
+                    return evidence
+    return evidence
+
+
 def run_heuristics(email: ParsedEmail, iocs: list[IOC]) -> list[HeuristicFinding]:
     """Run baseline heuristics and return weighted findings."""
     findings: list[HeuristicFinding] = []
+
+    injection_evidence = detect_prompt_injection(email)
+    if injection_evidence:
+        _add(
+            findings, INJECTION_FINDING_NAME, "high", INJECTION_POINTS,
+            "Email contains text addressed to an AI or analyzer, a strong phishing indicator.",
+            injection_evidence,
+        )
 
     auth_failures = _auth_failures(email.auth_headers)
     if not email.auth_headers:

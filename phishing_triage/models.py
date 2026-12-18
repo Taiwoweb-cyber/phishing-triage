@@ -71,6 +71,7 @@ class ParsedEmail:
     links: list[Link]
     has_password_form: bool
     attachments: list[Attachment]
+    html_comments: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -109,3 +110,5 @@ class VerdictResult:
     cited_evidence: list[str]
     llm_used: bool
     model: str | None = None
+    guardrail_override: bool = False
+    guardrail_reason: str | None = None

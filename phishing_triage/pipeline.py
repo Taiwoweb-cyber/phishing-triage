@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -10,12 +11,69 @@ from .audit import AuditLogger
 from .cache import Store
 from .config import Settings
 from .enrichment import enrich
-from .heuristics import heuristic_verdict, run_heuristics, score_findings
+from .heuristics import (
+    INJECTION_FINDING_NAME,
+    heuristic_verdict,
+    run_heuristics,
+    score_findings,
+)
 from .ioc import extract_iocs
 from .llm import fallback_verdict, reason_verdict
-from .models import EnrichmentResult, HeuristicFinding, VerdictResult
+from .models import EnrichmentResult, HeuristicFinding, Verdict, VerdictResult
 from .parser import parse_eml
 from .report import build_report, write_report
+
+_VERDICT_RANK = {Verdict.LIKELY_SAFE: 0, Verdict.SUSPICIOUS: 1, Verdict.MALICIOUS: 2}
+_GUARDRAIL_PROVIDERS = {"virustotal", "urlhaus"}
+
+
+def compute_guardrail_floor(
+    findings: list[HeuristicFinding],
+    enrichments: list[EnrichmentResult],
+    score: int,
+) -> tuple[Verdict, str | None]:
+    """Return the minimum verdict hard evidence supports, plus a reason if above LIKELY_SAFE."""
+    floor = Verdict.LIKELY_SAFE
+    reasons: list[str] = []
+
+    heuristic = heuristic_verdict(score)
+    if heuristic is not Verdict.LIKELY_SAFE:
+        reasons.append(f"heuristic risk score {score} maps to {heuristic.value}")
+        if _VERDICT_RANK[heuristic] > _VERDICT_RANK[floor]:
+            floor = heuristic
+
+    malicious_hits = [
+        f"{e.provider} flagged {e.indicator_type} {e.indicator}"
+        for e in enrichments
+        if e.malicious and e.provider in _GUARDRAIL_PROVIDERS
+    ]
+    if malicious_hits:
+        reasons.append("threat intelligence reported malicious indicator(s): " + "; ".join(malicious_hits[:5]))
+        if _VERDICT_RANK[Verdict.MALICIOUS] > _VERDICT_RANK[floor]:
+            floor = Verdict.MALICIOUS
+
+    return floor, ("; ".join(reasons) if reasons else None)
+
+
+def apply_guardrail(
+    verdict_result: VerdictResult,
+    findings: list[HeuristicFinding],
+    enrichments: list[EnrichmentResult],
+    score: int,
+) -> VerdictResult:
+    """Never let the LLM lower the verdict below what hard evidence supports."""
+    floor, floor_reason = compute_guardrail_floor(findings, enrichments, score)
+    if floor is Verdict.LIKELY_SAFE or _VERDICT_RANK[verdict_result.verdict] >= _VERDICT_RANK[floor]:
+        return replace(verdict_result, guardrail_override=False, guardrail_reason=None)
+
+    reason = f"LLM verdict {verdict_result.verdict.value} raised to {floor.value}: {floor_reason}"
+    return replace(
+        verdict_result,
+        verdict=floor,
+        rationale=f"{verdict_result.rationale} [Guardrail override: {reason}]",
+        guardrail_override=True,
+        guardrail_reason=reason,
+    )
 
 
 def build_evidence_bundle(
@@ -41,6 +99,7 @@ def build_evidence_bundle(
         },
         "heuristic_score": score,
         "heuristic_verdict": heuristic_verdict(score).value,
+        "injection_detected": any(f.name == INJECTION_FINDING_NAME for f in findings),
         "heuristic_findings": [
             {
                 "id": f.id,
@@ -111,6 +170,7 @@ def triage_file(
         result.id = f"E{index}"
 
     evidence = build_evidence_bundle(parsed, findings, enrichments, score)
+    injection_detected = bool(evidence["injection_detected"])
     if do_llm:
         verdict_result: VerdictResult = reason_verdict(
             evidence, settings, audit, client=llm_client, sleep=sleep
@@ -118,6 +178,7 @@ def triage_file(
     else:
         audit.log("gemini.verdict", "disabled", "skipped: reasoning disabled by option")
         verdict_result = fallback_verdict(evidence, "LLM reasoning disabled by option.")
+    verdict_result = apply_guardrail(verdict_result, findings, enrichments, score)
 
     report = build_report(
         input_file=str(path),
@@ -127,6 +188,7 @@ def triage_file(
         enrichments=enrichments,
         score=score,
         verdict_result=verdict_result,
+        injection_detected=injection_detected,
     )
     case_id = store.save_case(
         input_file=Path(path).name,

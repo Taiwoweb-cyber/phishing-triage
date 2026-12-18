@@ -74,6 +74,7 @@ def build_report(
     enrichments: list[EnrichmentResult],
     score: int,
     verdict_result: VerdictResult,
+    injection_detected: bool = False,
 ) -> dict[str, Any]:
     """Build the machine-readable report with every string defanged."""
     return {
@@ -81,6 +82,11 @@ def build_report(
         "input_file": Path(input_file).name,
         "verdict": verdict_result.verdict.value,
         "confidence": round(float(verdict_result.confidence), 3),
+        "guardrail_override": bool(verdict_result.guardrail_override),
+        "guardrail_reason": (
+            defang_text(verdict_result.guardrail_reason) if verdict_result.guardrail_reason else None
+        ),
+        "injection_detected": bool(injection_detected),
         "rationale": defang_text(verdict_result.rationale),
         "cited_evidence": resolve_citations(verdict_result.cited_evidence, findings, enrichments),
         "heuristic_score": score,
@@ -161,6 +167,24 @@ def render_summary(report: dict[str, Any]) -> str:
             title="Phishing Triage Verdict",
         )
     )
+    if report.get("guardrail_override"):
+        console.print(
+            Panel(
+                Text(
+                    f"GUARDRAIL OVERRIDE: {report.get('guardrail_reason', '')}",
+                    style="bold red",
+                ),
+                title="Guardrail",
+            )
+        )
+    if report.get("injection_detected"):
+        console.print(
+            Text(
+                "PROMPT INJECTION DETECTED: email text addressed to an AI/analyzer "
+                "was ignored and treated as a phishing indicator.",
+                style="bold red",
+            )
+        )
     console.print(_text(f"File: {report.get('input_file', '')}"))
     console.print(
         _text(

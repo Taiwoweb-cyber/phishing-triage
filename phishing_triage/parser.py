@@ -10,7 +10,7 @@ from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment
 
 from .models import Attachment, Link, ParsedEmail
 
@@ -51,8 +51,11 @@ def _part_bytes(part: Message) -> bytes:
     return payload
 
 
-def _extract_html(html: str) -> tuple[str, list[Link], bool]:
-    """Convert HTML to plain text and extract links and password forms without rendering."""
+def _extract_html(html: str) -> tuple[str, list[Link], bool, list[str]]:
+    """Convert HTML to plain text and extract links, comments, and password forms.
+
+    Static parsing only: nothing is rendered, executed, or fetched.
+    """
     soup = BeautifulSoup(html[:MAX_HTML_PARSE_CHARS], "html.parser")
     links: list[Link] = []
     for tag in soup.find_all(["a", "area"], href=True):
@@ -68,9 +71,14 @@ def _extract_html(html: str) -> tuple[str, list[Link], bool]:
         action = _sanitize(str(tag.get("action", "")))
         if action:
             links.append(Link(href=action, text="[form]", source="html_form"))
+    comments = [
+        _sanitize(str(node))
+        for node in soup.find_all(string=lambda text: isinstance(text, Comment))
+        if str(node).strip()
+    ]
     password_input = soup.find("input", {"type": re.compile(r"^password$", re.IGNORECASE)})
     text = soup.get_text(" ", strip=True)
-    return text, links, password_input is not None
+    return text, links, password_input is not None, comments
 
 
 def parse_eml(path: str | Path) -> ParsedEmail:
@@ -85,6 +93,7 @@ def parse_eml(path: str | Path) -> ParsedEmail:
     html_text_parts: list[str] = []
     links: list[Link] = []
     attachments: list[Attachment] = []
+    html_comments: list[str] = []
     has_password_form = False
     attachment_index = 0
 
@@ -110,9 +119,10 @@ def parse_eml(path: str | Path) -> ParsedEmail:
             text_parts.append(_part_text(part))
         elif content_type == "text/html":
             html = _part_text(part)
-            extracted_text, html_links, password_form = _extract_html(html)
+            extracted_text, html_links, password_form, comments = _extract_html(html)
             html_text_parts.append(extracted_text)
             links.extend(html_links)
+            html_comments.extend(comments)
             has_password_form = has_password_form or password_form
 
     body_text = "\n".join(text_parts)[:MAX_BODY_STORE_CHARS]
@@ -148,4 +158,5 @@ def parse_eml(path: str | Path) -> ParsedEmail:
         links=links,
         has_password_form=has_password_form,
         attachments=attachments,
+        html_comments=html_comments,
     )
