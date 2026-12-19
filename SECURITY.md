@@ -159,9 +159,10 @@ Triaging an email may send derived data to external services and store case data
 
 **Local storage**
 
-- SQLite (`phishing_triage.sqlite` by default) stores cached enrichment results and triaged case
-  reports. JSON reports are written to `reports/`, and tool calls are appended to a JSONL audit
-  log.
+- SQLite (`phishing-triage-data/phishing_triage.sqlite` by default) stores cached enrichment
+  results and triaged case reports. JSON reports and the JSONL audit log are also written under
+  the configured data directory (`./phishing-triage-data` by default, overridable with
+  `--output-dir` or `PHISHING_TRIAGE_DATA_DIR`).
 - Reports and audit entries are defanged, and audit entries redact configured secrets, but
   case data and cached indicators may still be sensitive. Apply appropriate filesystem
   permissions, retention, and cleanup policies for your environment.

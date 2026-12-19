@@ -9,7 +9,13 @@ from dataclasses import replace
 from pathlib import Path
 
 from .cache import Store
-from .config import Settings, load_settings
+from .config import (
+    DEFAULT_AUDIT_LOG_FILENAME,
+    DEFAULT_DATA_DIR,
+    DEFAULT_DB_FILENAME,
+    Settings,
+    load_settings,
+)
 from .pipeline import triage_file
 from .report import render_summary
 
@@ -24,7 +30,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Print the JSON report instead of the summary")
     parser.add_argument("--no-enrich", action="store_true", help="Skip VirusTotal/URLhaus lookups")
     parser.add_argument("--no-llm", action="store_true", help="Skip Gemini reasoning (heuristic fallback)")
-    parser.add_argument("--output-dir", type=Path, help="Directory for JSON reports (default: reports/)")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help=(
+            "Directory for cache, reports, and audit log "
+            f"(default: ./{DEFAULT_DATA_DIR}, or PHISHING_TRIAGE_DATA_DIR)"
+        ),
+    )
     parser.add_argument("--db", type=Path, help="SQLite database path")
     parser.add_argument("--audit-log", type=Path, help="Audit log JSONL path")
     parser.add_argument("--history", action="store_true", help="List recent triaged cases and exit")
@@ -35,12 +48,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> Settings:
     changes: dict[str, object] = {}
-    if args.db is not None:
-        changes["db_path"] = args.db
-    if args.audit_log is not None:
-        changes["audit_log_path"] = args.audit_log
     if args.output_dir is not None:
-        changes["reports_dir"] = args.output_dir
+        data_dir = args.output_dir.expanduser()
+        changes["data_dir"] = data_dir
+        changes["db_path"] = data_dir / DEFAULT_DB_FILENAME
+        changes["audit_log_path"] = data_dir / DEFAULT_AUDIT_LOG_FILENAME
+        changes["reports_dir"] = data_dir
+    if args.db is not None:
+        changes["db_path"] = args.db.expanduser()
+    if args.audit_log is not None:
+        changes["audit_log_path"] = args.audit_log.expanduser()
     return replace(settings, **changes) if changes else settings
 
 
