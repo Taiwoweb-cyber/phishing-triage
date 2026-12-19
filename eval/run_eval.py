@@ -21,10 +21,10 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -184,7 +184,7 @@ class EvalRateLimiter:
 
     def acquire(self) -> None:
         now = self._clock()
-        day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+        day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
         used_today = self.checkpoint.quota_count(day)
         if used_today >= self.per_day:
             raise QuotaExceeded(
@@ -278,8 +278,7 @@ def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[
         while candidate.startswith("./"):
             candidate = candidate[2:]
         for prefix in (f"{root_name}/", f"{root.as_posix().rstrip('/')}/"):
-            if candidate.startswith(prefix):
-                candidate = candidate[len(prefix) :]
+            candidate = candidate.removeprefix(prefix)
         if candidate in by_relative:
             return by_relative[candidate], False
         matches = by_basename.get(Path(candidate).name, [])
@@ -738,7 +737,7 @@ def render_markdown(
     folder_counts: dict[str, int] | None = None,
 ) -> str:
     """Render evaluation summary as markdown with URLs truncated and defanged."""
-    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     lines: list[str] = []
     lines.append("# Phishing Triage Evaluation Results")
     lines.append("")
@@ -892,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
         # Expected total is known even if a quota stop cut a mode short.
         mode_summary["expected_total"] = len(examples)
 
-    output_path = args.output or (EVAL_DIR / f"results_{datetime.now(timezone.utc):%Y-%m-%d}.md")
+    output_path = args.output or (EVAL_DIR / f"results_{datetime.now(UTC):%Y-%m-%d}.md")
     markdown = render_markdown(
         summary,
         labels_path=args.labels,

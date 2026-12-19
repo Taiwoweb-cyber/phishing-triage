@@ -26,13 +26,13 @@ class FakeClient:
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
-    defaults = dict(
-        gemini_api_key="gm-secret-key",
-        gemini_model="gemini-test-model",
-        audit_log_path=tmp_path / "audit.jsonl",
-        max_retries=2,
-        backoff_seconds=0.0,
-    )
+    defaults = {
+        "gemini_api_key": "gm-secret-key",
+        "gemini_model": "gemini-test-model",
+        "audit_log_path": tmp_path / "audit.jsonl",
+        "max_retries": 2,
+        "backoff_seconds": 0.0,
+    }
     defaults.update(overrides)
     return Settings(**defaults)
 

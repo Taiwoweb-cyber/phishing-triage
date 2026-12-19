@@ -9,7 +9,12 @@ from phishing_triage.models import (
     VerdictResult,
 )
 from phishing_triage.parser import parse_eml
-from phishing_triage.report import build_report, render_summary, resolve_citations, write_report
+from phishing_triage.report import (
+    build_report,
+    render_summary,
+    resolve_citations,
+    write_report,
+)
 
 
 def _build(phishing_eml: Path):
@@ -89,7 +94,6 @@ def test_render_summary_is_defanged_and_readable(phishing_eml: Path):
     assert "hxxp://203[.]0[.]113[.]10" in summary
     assert "http://paypal-verify.tk" not in summary
     assert "http://203.0.113.10" not in summary
-    assert "D1" not in summary or True
     assert "Cited evidence" in summary
     assert "Heuristic findings" in summary
     assert "Attachments (hashed only, never opened)" in summary

@@ -17,23 +17,23 @@ SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 
 
 def _email(**overrides) -> ParsedEmail:
-    defaults = dict(
-        subject="",
-        from_display="",
-        from_address="sender@example.com",
-        reply_to="",
-        return_path="",
-        to=["victim@example.org"],
-        date="",
-        message_id="",
-        auth_headers=["Authentication-Results: mx; spf=pass; dkim=pass; dmarc=pass"],
-        received_headers=[],
-        body_text="",
-        body_html_text="",
-        links=[],
-        has_password_form=False,
-        attachments=[],
-    )
+    defaults = {
+        "subject": "",
+        "from_display": "",
+        "from_address": "sender@example.com",
+        "reply_to": "",
+        "return_path": "",
+        "to": ["victim@example.org"],
+        "date": "",
+        "message_id": "",
+        "auth_headers": ["Authentication-Results: mx; spf=pass; dkim=pass; dmarc=pass"],
+        "received_headers": [],
+        "body_text": "",
+        "body_html_text": "",
+        "links": [],
+        "has_password_form": False,
+        "attachments": [],
+    }
     defaults.update(overrides)
     return ParsedEmail(**defaults)
 

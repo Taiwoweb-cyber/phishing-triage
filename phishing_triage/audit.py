@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable
 
 from .defang import defang_text
 
@@ -28,7 +28,7 @@ class AuditLogger:
     def log(self, tool: str, query: str, result_summary: str) -> None:
         """Append one audit record; secrets are redacted and IOCs defanged."""
         record = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "tool": tool,
             "query": defang_text(self.redact(str(query))),
             "result_summary": defang_text(self.redact(str(result_summary))),

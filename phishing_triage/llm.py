@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Literal
+from collections.abc import Callable
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from .audit import AuditLogger
 from .config import Settings
 from .heuristics import heuristic_verdict
-from .models import HeuristicFinding, EnrichmentResult, Verdict, VerdictResult
+from .models import Verdict, VerdictResult
 
 SYSTEM_PROMPT = (
     "You are a phishing email triage analyst. You receive a JSON bundle produced by a "
@@ -117,7 +118,7 @@ def reason_verdict(
                 raise ValueError("empty response")
             parsed = VerdictSchema.model_validate_json(_strip_code_fences(text))
             break
-        except Exception as exc:  # SDK raises various transport/validation errors
+        except Exception as exc:  # noqa: BLE001 - SDK raises varying transport/validation errors
             last_error = type(exc).__name__
             if attempt >= settings.max_retries:
                 audit.log(

@@ -2,11 +2,10 @@ from pathlib import Path
 
 import pytest
 
+import eval.run_eval as eval_run
 from phishing_triage.audit import AuditLogger
 from phishing_triage.cache import Store
 from phishing_triage.config import Settings
-
-import eval.run_eval as eval_run
 
 
 def test_compute_metrics_all_cells():

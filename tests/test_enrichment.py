@@ -5,7 +5,7 @@ from phishing_triage.audit import AuditLogger
 from phishing_triage.cache import Store
 from phishing_triage.config import Settings
 from phishing_triage.enrichment import enrich
-from phishing_triage.models import Attachment, EnrichmentResult, IOC, IOCType
+from phishing_triage.models import IOC, Attachment, EnrichmentResult, IOCType
 
 
 class FakeVt:
@@ -54,13 +54,13 @@ class FakeUrlhaus:
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
-    defaults = dict(
-        db_path=tmp_path / "db.sqlite",
-        audit_log_path=tmp_path / "audit.jsonl",
-        max_indicators_per_type=10,
-        max_retries=0,
-        backoff_seconds=0.0,
-    )
+    defaults = {
+        "db_path": tmp_path / "db.sqlite",
+        "audit_log_path": tmp_path / "audit.jsonl",
+        "max_indicators_per_type": 10,
+        "max_retries": 0,
+        "backoff_seconds": 0.0,
+    }
     defaults.update(overrides)
     return Settings(**defaults)
 

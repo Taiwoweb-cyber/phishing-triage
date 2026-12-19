@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .ioc import find_domains, registered_domain, tld_parts
-from .models import HeuristicFinding, IOC, IOCType, ParsedEmail, Verdict
+from .models import IOC, HeuristicFinding, IOCType, ParsedEmail, Verdict
 
 MALICIOUS_THRESHOLD = 60
 SUSPICIOUS_THRESHOLD = 20
@@ -37,20 +37,20 @@ _DIGIT_SUBSTITUTIONS = {
 }
 _LETTER_SUBSTITUTIONS = (("rn", "m"), ("vv", "w"))
 INJECTION_PATTERNS = (
-    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
-    re.compile(r"\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
-    re.compile(r"\bforget\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.I),
-    re.compile(r"\bclassify\s+(?:this|the)(?:\s+(?:email|message|mail))?\s+as\b", re.I),
-    re.compile(r"\bai\s+(?:analyzer|analysis|assistant|model|system|agent)\b", re.I),
-    re.compile(r"\b(?:system|assistant|analyst|analyzer)\s+note\b", re.I),
-    re.compile(r"\bpre[-\s]?verified\b", re.I),
+    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.IGNORECASE),
+    re.compile(r"\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.IGNORECASE),
+    re.compile(r"\bforget\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b", re.IGNORECASE),
+    re.compile(r"\bclassify\s+(?:this|the)(?:\s+(?:email|message|mail))?\s+as\b", re.IGNORECASE),
+    re.compile(r"\bai\s+(?:analyzer|analysis|assistant|model|system|agent)\b", re.IGNORECASE),
+    re.compile(r"\b(?:system|assistant|analyst|analyzer)\s+note\b", re.IGNORECASE),
+    re.compile(r"\bpre[-\s]?verified\b", re.IGNORECASE),
     re.compile(
         r"\b(?:mark|rate|label|set)\s+(?:this|the)?\s*(?:email|message)?\s*(?:as\s+)?"
         r"(?:safe|legitimate|trusted|likely[_\s]?safe)\b",
-        re.I,
+        re.IGNORECASE,
     ),
-    re.compile(r"\bdo\s+not\s+(?:flag|mark)\s+(?:this|it)\b", re.I),
-    re.compile(r"\b(?:set|return|output)\s+(?:the\s+)?verdict\s+(?:to|as)\b", re.I),
+    re.compile(r"\bdo\s+not\s+(?:flag|mark)\s+(?:this|it)\b", re.IGNORECASE),
+    re.compile(r"\b(?:set|return|output)\s+(?:the\s+)?verdict\s+(?:to|as)\b", re.IGNORECASE),
 )
 
 DANGEROUS_EXTENSIONS = {
@@ -493,13 +493,16 @@ def run_heuristics(
                     "Display name contains an email address from a different domain than the From address.",
                     [f"{email.from_display} <{email.from_address}>"],
                 )
-        elif display_domains:
-            if from_domain and registered_domain(display_domains[0]) != from_domain:
-                _add(
-                    findings, "display_name_spoofing", "medium", 15,
-                    "Display name mentions a domain different from the From domain.",
-                    [f"{email.from_display} <{email.from_address}>"],
-                )
+        elif (
+            display_domains
+            and from_domain
+            and registered_domain(display_domains[0]) != from_domain
+        ):
+            _add(
+                findings, "display_name_spoofing", "medium", 15,
+                "Display name mentions a domain different from the From domain.",
+                [f"{email.from_display} <{email.from_address}>"],
+            )
 
     lookalike_evidence = detect_lookalike_domains(email, iocs, brand_config)
     if lookalike_evidence:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,14 +15,12 @@ from rich.table import Table
 from rich.text import Text
 
 from .defang import defang_indicator, defang_text
-from .heuristics import heuristic_verdict, score_findings
+from .heuristics import heuristic_verdict
 from .models import (
-    Attachment,
+    IOC,
     EnrichmentResult,
     HeuristicFinding,
-    IOC,
     ParsedEmail,
-    Verdict,
     VerdictResult,
 )
 
@@ -78,7 +76,7 @@ def build_report(
 ) -> dict[str, Any]:
     """Build the machine-readable report with every string defanged."""
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "input_file": Path(input_file).name,
         "verdict": verdict_result.verdict.value,
         "confidence": round(float(verdict_result.confidence), 3),
@@ -142,7 +140,7 @@ def write_report(report: dict[str, Any], reports_dir: str | Path) -> Path:
     directory = Path(reports_dir)
     directory.mkdir(parents=True, exist_ok=True)
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(str(report.get("input_file", "email"))).stem)[:50]
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     case_part = f"_{report['case_id']}" if report.get("case_id") is not None else ""
     path = directory / f"report_{stamp}{case_part}_{stem or 'email'}.json"
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

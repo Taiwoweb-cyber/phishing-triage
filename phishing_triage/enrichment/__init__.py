@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Callable, Iterable
+from collections.abc import Callable, Iterable
 
 from ..audit import AuditLogger
 from ..cache import Store
 from ..config import Settings
 from ..ioc import is_public_ip
-from ..models import Attachment, EnrichmentResult, IOC, IOCType
+from ..models import IOC, Attachment, EnrichmentResult, IOCType
 from .urlhaus import UrlhausClient
 from .virustotal import VirusTotalClient
 

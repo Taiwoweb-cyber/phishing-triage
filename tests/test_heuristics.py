@@ -6,28 +6,28 @@ from phishing_triage.heuristics import (
     score_findings,
 )
 from phishing_triage.ioc import extract_iocs
-from phishing_triage.models import Attachment, IOC, IOCType, Link, ParsedEmail, Verdict
+from phishing_triage.models import IOC, Attachment, IOCType, Link, ParsedEmail, Verdict
 from phishing_triage.parser import parse_eml
 
 
 def _email(**overrides) -> ParsedEmail:
-    defaults = dict(
-        subject="",
-        from_display="",
-        from_address="sender@example.com",
-        reply_to="",
-        return_path="",
-        to=["victim@example.org"],
-        date="",
-        message_id="",
-        auth_headers=["Authentication-Results: mx; spf=pass; dkim=pass; dmarc=pass"],
-        received_headers=[],
-        body_text="",
-        body_html_text="",
-        links=[],
-        has_password_form=False,
-        attachments=[],
-    )
+    defaults = {
+        "subject": "",
+        "from_display": "",
+        "from_address": "sender@example.com",
+        "reply_to": "",
+        "return_path": "",
+        "to": ["victim@example.org"],
+        "date": "",
+        "message_id": "",
+        "auth_headers": ["Authentication-Results: mx; spf=pass; dkim=pass; dmarc=pass"],
+        "received_headers": [],
+        "body_text": "",
+        "body_html_text": "",
+        "links": [],
+        "has_password_form": False,
+        "attachments": [],
+    }
     defaults.update(overrides)
     return ParsedEmail(**defaults)
 

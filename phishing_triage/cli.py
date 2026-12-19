@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             do_enrich=not args.no_enrich,
             do_llm=not args.no_llm,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - CLI boundary must report failures without tracebacks
         print(f"Error: triage failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 

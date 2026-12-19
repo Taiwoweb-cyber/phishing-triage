@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -96,9 +97,9 @@ class Store:
         self, input_file: str, verdict: str, confidence: float, report: dict[str, Any]
     ) -> int:
         """Persist a completed triage case and return its row id."""
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = datetime.now(UTC).isoformat()
         with closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 "INSERT INTO cases (created_at, input_file, verdict, confidence, report_json) "
