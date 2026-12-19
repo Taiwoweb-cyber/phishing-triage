@@ -2,7 +2,3 @@ filename,label
 sample_benign.eml,legit
 sample_injection.eml,phishing
 sample_phishing.eml,phishing
-private/legit_01.eml,legit
-private/legit_02.eml,legit
-private/legit_03.eml,legit
-private/legit_04.eml,legit
