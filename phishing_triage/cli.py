@@ -25,7 +25,6 @@ from .service import (
     DEFAULT_SERVICE_MAX_UPLOAD_BYTES,
     DEFAULT_SERVICE_PORT,
     DEFAULT_SERVICE_REQUEST_TIMEOUT,
-    SERVICE_HOST_ENV_VAR,
     SERVICE_MAX_UPLOAD_BYTES_ENV_VAR,
     SERVICE_PORT_ENV_VAR,
     SERVICE_REQUEST_TIMEOUT_ENV_VAR,
@@ -110,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="HOST",
         help=(
             "Bind host for `serve` "
-            f"(default: {DEFAULT_SERVICE_HOST}, or {SERVICE_HOST_ENV_VAR})"
+            f"(default: {DEFAULT_SERVICE_HOST}; non-loopback hosts print a warning)"
         ),
     )
     parser.add_argument(
@@ -292,6 +291,14 @@ def _run_serve_command(args: argparse.Namespace, settings: Settings) -> int:
     except OSError as exc:
         print(f"Error: failed to start service: {exc}", file=sys.stderr)
         return 1
+
+    if service_config.host != DEFAULT_SERVICE_HOST:
+        print(
+            f"Warning: binding to {service_config.host} instead of {DEFAULT_SERVICE_HOST} "
+            "may expose the service beyond this machine. Keep it on loopback or place it "
+            "behind a TLS-terminating reverse proxy with access controls.",
+            file=sys.stderr,
+        )
 
     address = server.server_address
     bound_host = str(address[0]) if isinstance(address, tuple) else service_config.host

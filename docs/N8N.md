@@ -23,7 +23,8 @@ phishing-triage serve
 
 Defaults and options:
 
-- Bind address: `127.0.0.1:8000` (`--host` / `SERVICE_HOST`, `--port` / `SERVICE_PORT`).
+- Bind address: `127.0.0.1:8000` by default (`--port` / `SERVICE_PORT`). Binding elsewhere
+  requires an explicit `--host` flag and prints a warning; `SERVICE_HOST` is ignored.
 - Upload size limit: `5 MiB` (`--max-upload-bytes` / `SERVICE_MAX_UPLOAD_BYTES`).
 - Request timeout: `30 seconds` (`--request-timeout` / `SERVICE_REQUEST_TIMEOUT`). The timeout
   covers reading the request body and running the triage pipeline.
@@ -41,8 +42,9 @@ included in reports. The service also does not log email bodies or request heade
 defanged triage report and the normal audit log entries (which redact configured API keys) are
 produced.
 
-Keep the bind address on loopback. Do not expose the service to untrusted networks without
-adding TLS, firewall rules, and your own authentication/rate-limiting layer.
+Keep the bind address on loopback. Exposing the service port beyond localhost requires a
+TLS-terminating reverse proxy with firewall rules and your own authentication/rate-limiting
+layer; do not publish the plain-HTTP service directly to untrusted networks.
 
 ## API
 

@@ -183,8 +183,9 @@ python -m phishing_triage serve --no-enrich --no-llm
 The `serve` command accepts raw `.eml` bytes as a multipart upload (field `file` or `email`)
 or base64 JSON (`{"email_base64": "..."}`), returns the same defanged JSON report as
 `--json`, and reuses the existing pipeline and guardrail unchanged. It refuses to start
-without `SERVICE_TOKEN`; requests must send `Authorization: Bearer <SERVICE_TOKEN>`. Uploads
-default to a 5 MiB limit and requests to a 30 second timeout (override with
+without `SERVICE_TOKEN`; requests must send `Authorization: Bearer <SERVICE_TOKEN>`. It binds
+to `127.0.0.1` by default; binding anywhere else requires an explicit `--host` flag and prints
+a warning. Uploads default to a 5 MiB limit and requests to a 30 second timeout (override with
 `--max-upload-bytes`/`--request-timeout` or the corresponding `SERVICE_*` environment
 variables). See [docs/N8N.md](docs/N8N.md) for the API details and an example n8n workflow
 (IMAP/Gmail trigger → HTTP Request → IF on verdict → Slack/email alert).
@@ -227,7 +228,7 @@ Useful options:
 | `--history-limit N` | Limit history rows shown (default 20). |
 | `--show-case ID` | Print the stored JSON report for a case. |
 | `serve` | Start the optional local HTTP service (`POST /triage`); requires `SERVICE_TOKEN`. |
-| `--host HOST` | Bind host for `serve` (default `127.0.0.1`, or `SERVICE_HOST`). |
+| `--host HOST` | Bind host for `serve` (default `127.0.0.1`; non-loopback binds require `--host` and print a warning). |
 | `--port PORT` | Bind port for `serve` (default `8000`, or `SERVICE_PORT`). |
 | `--max-upload-bytes BYTES` | Maximum `.eml` upload size for `serve` (default 5 MiB, or `SERVICE_MAX_UPLOAD_BYTES`). |
 | `--request-timeout SECONDS` | Per-request timeout for `serve` (default 30, or `SERVICE_REQUEST_TIMEOUT`). |
@@ -247,6 +248,11 @@ The optional `.env` file supplies API keys as environment variables. Omit `--env
 you want a fully offline run (optionally adding `--no-enrich --no-llm` to the container
 arguments). Runtime cache, reports, and audit logs are written inside the container unless you
 mount or override the data directory.
+
+To run the HTTP service from the image, keep it bound to `127.0.0.1` inside the container or
+place it behind a TLS-terminating reverse proxy with firewall rules and authentication before
+exposing the port beyond localhost. Never publish the plain-HTTP service directly to untrusted
+networks.
 
 ### Streamlit UI (optional)
 
