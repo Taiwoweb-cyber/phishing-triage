@@ -6,3 +6,4 @@ samples/malicious_real/
 reports/
 eval/checkpoint.json
 samples/private/
+eval/results_*.md
