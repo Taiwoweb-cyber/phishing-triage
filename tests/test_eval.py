@@ -1,3 +1,5 @@
+import csv
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -54,8 +56,10 @@ def test_load_labels_recurses_and_reports_missing_labelled(tmp_path):
     (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
     (private / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
     labels = tmp_path / "labels.csv"
-    labels.write_text(
-        "filename,label\na.eml,phishing\nprivate/b.eml,legit\n", encoding="utf-8"
+    labels.write_text("filename,label\na.eml,phishing\n", encoding="utf-8")
+    private_labels = tmp_path / "labels.private.csv"
+    private_labels.write_text(
+        "filename,label\nprivate/b.eml,legit\n", encoding="utf-8"
     )
     loaded = eval_run.load_labels(labels, samples)
     assert [(path.relative_to(samples).as_posix(), label) for path, label in loaded] == [
@@ -71,11 +75,103 @@ def test_load_labels_recurses_and_reports_missing_labelled(tmp_path):
     assert any("samples/private/: 1" in line for line in lines)
 
     labels.write_text(
-        "filename,label\na.eml,phishing\nprivate/b.eml,legit\nprivate/ghost.eml,phishing\n",
+        "filename,label\na.eml,phishing\nprivate/ghost.eml,phishing\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="ghost.eml"):
         eval_run.load_labels(labels, samples)
+
+
+def test_load_labels_merges_private_and_skips_when_absent(tmp_path, capsys):
+    samples = tmp_path / "samples"
+    private = samples / "private"
+    private.mkdir(parents=True)
+    (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
+    (private / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
+    labels = tmp_path / "labels.csv"
+    labels.write_text("filename,label\na.eml,phishing\n", encoding="utf-8")
+    private_labels = tmp_path / "labels.private.csv"
+    private_labels.write_text(
+        "filename,label\nprivate/b.eml,legit\n", encoding="utf-8"
+    )
+
+    loaded = eval_run.load_labels(labels, samples)
+    assert [(path.relative_to(samples).as_posix(), label) for path, label in loaded] == [
+        ("a.eml", "phishing"),
+        ("private/b.eml", "legit"),
+    ]
+    assert "private samples not found, skipping" not in capsys.readouterr().out
+
+    private_labels.unlink()
+    loaded = eval_run.load_labels(labels, samples)
+    assert [(path.relative_to(samples).as_posix(), label) for path, label in loaded] == [
+        ("a.eml", "phishing"),
+    ]
+    assert "private samples not found, skipping" in capsys.readouterr().out
+
+    private_labels.write_text(
+        "filename,label\nprivate/ghost.eml,legit\n", encoding="utf-8"
+    )
+    loaded = eval_run.load_labels(labels, samples)
+    assert [(path.relative_to(samples).as_posix(), label) for path, label in loaded] == [
+        ("a.eml", "phishing"),
+    ]
+    assert "private samples not found, skipping" in capsys.readouterr().out
+
+
+def test_load_labels_keeps_missing_public_error_with_private_labels_present(tmp_path):
+    samples = tmp_path / "samples"
+    private = samples / "private"
+    private.mkdir(parents=True)
+    (samples / "a.eml").write_text("Subject: x\n\nbody", encoding="utf-8")
+    (private / "b.eml").write_text("Subject: y\n\nbody", encoding="utf-8")
+    labels = tmp_path / "labels.csv"
+    labels.write_text(
+        "filename,label\na.eml,phishing\nmissing.eml,phishing\n", encoding="utf-8"
+    )
+    private_labels = tmp_path / "labels.private.csv"
+    private_labels.write_text(
+        "filename,label\nprivate/b.eml,legit\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="missing.eml"):
+        eval_run.load_labels(labels, samples)
+
+
+def test_public_labels_match_git_tracked_samples():
+    root = Path(__file__).resolve().parents[1]
+    tracked_output = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--", "samples"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    tracked = {
+        line.strip()
+        for line in tracked_output.splitlines()
+        if line.strip().lower().endswith(".eml")
+    }
+    labels_path = root / "eval" / "labels.csv"
+    with labels_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    labelled: set[str] = set()
+    for row in rows:
+        filename = (row.get("filename") or "").strip().replace("\\", "/")
+        if not filename:
+            continue
+        while filename.startswith("./"):
+            filename = filename[2:]
+        labelled.add(f"samples/{filename.removeprefix('samples/')}")
+    missing_labels = sorted(tracked - labelled)
+    untracked_labels = sorted(labelled - tracked)
+    assert not missing_labels, f"tracked sample(s) missing labels: {missing_labels}"
+    assert not untracked_labels, f"labels.csv mentions untracked file(s): {untracked_labels}"
+    private_tracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--", "eval/labels.private.csv"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert private_tracked == ""
 
 
 def test_output_urls_truncated_and_query_strings_removed():
@@ -169,7 +265,19 @@ def test_rate_limiter_persists_day_count_and_enforces_limits(tmp_path):
         resumed.acquire()
 
 
-def test_eval_offline_skips_network_and_resumes_from_checkpoint(tmp_path, monkeypatch):
+def test_eval_offline_skips_network_and_resumes_from_checkpoint(
+    tmp_path, monkeypatch, capsys, phishing_eml, benign_eml
+):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "phish.eml").write_bytes(phishing_eml.read_bytes())
+    (samples / "benign.eml").write_bytes(benign_eml.read_bytes())
+    labels = tmp_path / "labels.csv"
+    labels.write_text(
+        "filename,label\nphish.eml,phishing\nbenign.eml,legit\n",
+        encoding="utf-8",
+    )
+
     def explode(*args, **kwargs):
         raise AssertionError("network clients must not be constructed in offline mode")
 
@@ -194,14 +302,24 @@ def test_eval_offline_skips_network_and_resumes_from_checkpoint(tmp_path, monkey
     audit = tmp_path / "audit.jsonl"
     argv = [
         "--offline",
-        "--output", str(output),
-        "--db", str(db),
-        "--checkpoint", str(checkpoint),
-        "--audit-log", str(audit),
+        "--labels",
+        str(labels),
+        "--samples-dir",
+        str(samples),
+        "--output",
+        str(output),
+        "--db",
+        str(db),
+        "--checkpoint",
+        str(checkpoint),
+        "--audit-log",
+        str(audit),
     ]
 
     code = eval_run.main(argv)
+    captured = capsys.readouterr()
     assert code == 0
+    assert "private samples not found, skipping" in captured.out
     text = output.read_text(encoding="utf-8")
     assert "Confusion matrix" in text
     assert "Accuracy:" in text
@@ -211,9 +329,8 @@ def test_eval_offline_skips_network_and_resumes_from_checkpoint(tmp_path, monkey
     assert "Heuristics only" in text
     assert "Heuristics + enrichment" in text
     assert "Full pipeline (LLM)" in text
-    assert "sample_benign.eml" in text
-    assert "sample_injection.eml" in text
-    assert "sample_phishing.eml" in text
+    assert "phish.eml" in text
+    assert "benign.eml" in text
     assert "Misclassified emails" in text
     assert checkpoint.is_file()
 

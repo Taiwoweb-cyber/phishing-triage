@@ -5,6 +5,7 @@ __pycache__/
 samples/malicious_real/
 reports/
 eval/checkpoint.json
+eval/labels.private.csv
 samples/private/
 build/
 *.egg-info/

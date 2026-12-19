@@ -369,10 +369,12 @@ Indicators (defanged):
 3. **Full pipeline (LLM)** — enrichment plus Gemini reasoning and the guardrail.
 
 Labels live in `eval/labels.csv` with columns `filename,label`, where `label` is `phishing` or
-`legit`. Sample files are discovered recursively under `samples/` (including nested folders).
-Every discovered `.eml` must have a label, and every labelled file must exist; missing or
-ambiguous entries are reported as errors rather than silently skipped. Per-folder file counts
-are printed before the run.
+`legit`. An optional gitignored `eval/labels.private.csv` can add private samples; when that file
+or its emails are absent, the public set is evaluated and a "private samples not found,
+skipping" note is printed. Sample files are discovered recursively under `samples/` (including
+nested folders). Every public `.eml` must have a label, and every labelled public file must
+exist; missing or ambiguous public entries are reported as errors rather than silently skipped.
+Per-folder file counts are printed before the run.
 
 For metrics, `MALICIOUS` and `SUSPICIOUS` count as predicted `phishing`, and `LIKELY_SAFE`
 counts as predicted `legit`. The script reports a confusion matrix, accuracy, precision,
@@ -392,8 +394,8 @@ VirusTotal free-tier limits are enforced in the runner (4 requests/minute, 500/d
 default). Results are checkpointed in `eval/checkpoint.json` after each file so a quota stop
 does not lose progress; re-running the same command resumes. Enrichment responses are cached
 in SQLite (`eval/eval.sqlite` by default) to reduce repeated API calls. Use `--fresh` to ignore
-previous completed checkpoint results, and `--labels`, `--samples-dir`, `--output`, `--db`,
-`--checkpoint`, and `--audit-log` to override paths.
+previous completed checkpoint results, and `--labels`, `--private-labels`, `--samples-dir`,
+`--output`, `--db`, `--checkpoint`, and `--audit-log` to override paths.
 
 ## Evaluation results
 

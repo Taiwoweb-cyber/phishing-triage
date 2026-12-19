@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Evaluate the phishing triage pipeline on labeled .eml samples.
 
 Runs three modes (heuristics only, heuristics + enrichment, full pipeline with
@@ -42,6 +41,7 @@ from phishing_triage.pipeline import triage_file
 
 EVAL_DIR = Path(__file__).resolve().parent
 DEFAULT_LABELS = EVAL_DIR / "labels.csv"
+DEFAULT_PRIVATE_LABELS = EVAL_DIR / "labels.private.csv"
 DEFAULT_SAMPLES_DIR = REPO_ROOT / "samples"
 DEFAULT_DB = EVAL_DIR / "eval.sqlite"
 DEFAULT_CHECKPOINT = EVAL_DIR / "checkpoint.json"
@@ -261,8 +261,44 @@ def folder_count_lines(samples_dir: str | Path, folder_counts: dict[str, int]) -
     return lines
 
 
-def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[Path, str]]:
-    """Load filename,label CSV and validate all samples and labelled paths recursively."""
+def _read_label_rows(
+    labels_path: Path,
+    resolve: Callable[[str], tuple[Path | None, bool]],
+) -> tuple[dict[Path, str], list[str], list[str]]:
+    labels: dict[Path, str] = {}
+    missing_labelled: list[str] = []
+    ambiguous_labelled: list[str] = []
+    with labels_path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None or not {"filename", "label"} <= set(reader.fieldnames):
+            raise ValueError("labels CSV must contain filename,label columns")
+        for row in reader:
+            filename = (row.get("filename") or "").strip()
+            if not filename:
+                continue
+            label = (row.get("label") or "").strip().lower()
+            if label not in {"phishing", "legit"}:
+                raise ValueError(
+                    f"invalid label {label!r} for {filename}; expected 'phishing' or 'legit'"
+                )
+            path, ambiguous = resolve(filename)
+            if path is None:
+                if ambiguous:
+                    ambiguous_labelled.append(filename)
+                else:
+                    missing_labelled.append(filename)
+                continue
+            labels[path] = label
+    return labels, missing_labelled, ambiguous_labelled
+
+
+def load_labels(
+    labels_path: str | Path,
+    samples_dir: str | Path,
+    private_labels_path: str | Path | None = None,
+) -> list[tuple[Path, str]]:
+    """Load public labels plus optional private labels, validating public files strictly."""
+    labels_path = Path(labels_path)
     sample_files, _ = discover_samples(samples_dir)
     root = Path(samples_dir)
     by_relative = {
@@ -288,31 +324,9 @@ def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[
             return None, True
         return None, False
 
-    label_by_relative: dict[str, str] = {}
-    missing_labelled: list[str] = []
-    ambiguous_labelled: list[str] = []
-    with Path(labels_path).open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames is None or not {"filename", "label"} <= set(reader.fieldnames):
-            raise ValueError("labels CSV must contain filename,label columns")
-        for row in reader:
-            filename = (row.get("filename") or "").strip()
-            if not filename:
-                continue
-            label = (row.get("label") or "").strip().lower()
-            if label not in {"phishing", "legit"}:
-                raise ValueError(
-                    f"invalid label {label!r} for {filename}; expected 'phishing' or 'legit'"
-                )
-            path, ambiguous = resolve(filename)
-            if path is None:
-                if ambiguous:
-                    ambiguous_labelled.append(filename)
-                else:
-                    missing_labelled.append(filename)
-                continue
-            label_by_relative[path.relative_to(root).as_posix()] = label
-
+    label_by_path, missing_labelled, ambiguous_labelled = _read_label_rows(
+        labels_path, resolve
+    )
     if missing_labelled:
         raise ValueError(
             "labelled file(s) not found under samples directory: "
@@ -323,16 +337,34 @@ def load_labels(labels_path: str | Path, samples_dir: str | Path) -> list[tuple[
             "labelled file name(s) are ambiguous; use a relative path: "
             + ", ".join(ambiguous_labelled)
         )
+
+    private_path = (
+        Path(private_labels_path)
+        if private_labels_path is not None
+        else labels_path.with_name("labels.private.csv")
+    )
+    private_found = 0
+    if private_path.is_file():
+        private_labels, _, _ = _read_label_rows(private_path, resolve)
+        private_found = len(private_labels)
+        for path, label in private_labels.items():
+            label_by_path.setdefault(path, label)
+    if not private_path.is_file() or private_found == 0:
+        print("private samples not found, skipping")
+
     unlabelled = [
         path.relative_to(root).as_posix()
         for path in sample_files
-        if path.relative_to(root).as_posix() not in label_by_relative
+        if not path.relative_to(root).as_posix().startswith("private/")
+        and path not in label_by_path
     ]
     if unlabelled:
         raise ValueError(f"labels file is missing samples: {', '.join(unlabelled)}")
     return [
-        (by_relative[relative], label_by_relative[relative])
-        for relative in sorted(label_by_relative)
+        (path, label_by_path[path])
+        for path in sorted(
+            label_by_path, key=lambda item: item.relative_to(root).as_posix()
+        )
     ]
 
 
@@ -810,6 +842,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--samples-dir", type=Path, default=DEFAULT_SAMPLES_DIR, help="Directory containing .eml files"
     )
     parser.add_argument(
+        "--private-labels",
+        type=Path,
+        default=None,
+        help="Optional private labels CSV path (default: labels.private.csv next to --labels)",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         help="Markdown results path (default: eval/results_<UTC date>.md)",
@@ -845,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _, folder_counts = discover_samples(args.samples_dir)
         print("\n".join(folder_count_lines(args.samples_dir, folder_counts)))
-        examples = load_labels(args.labels, args.samples_dir)
+        examples = load_labels(args.labels, args.samples_dir, args.private_labels)
     except (OSError, ValueError) as exc:
         print(f"Error loading labels: {exc}", file=sys.stderr)
         return 1
