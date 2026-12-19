@@ -8,11 +8,26 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .detection_config import CONFIG_ENV_VAR
+
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_LLM_PROVIDER = "gemini"
+SUPPORTED_LLM_PROVIDERS = ("gemini", "ollama", "none")
+DEFAULT_OLLAMA_MODEL = "llama3.2"
+DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_DATA_DIR = Path("phishing-triage-data")
 DEFAULT_DB_FILENAME = "phishing_triage.sqlite"
 DEFAULT_AUDIT_LOG_FILENAME = "audit.jsonl"
 DATA_DIR_ENV_VAR = "PHISHING_TRIAGE_DATA_DIR"
+CONFIG_DIR_ENV_VAR = CONFIG_ENV_VAR
+
+
+def normalize_llm_provider(value: str | None) -> str:
+    """Normalize an LLM provider name; unknown values fail closed to 'none'."""
+    cleaned = (value or "").strip().lower()
+    if not cleaned:
+        return DEFAULT_LLM_PROVIDER
+    return cleaned if cleaned in SUPPORTED_LLM_PROVIDERS else "none"
 
 
 @dataclass(frozen=True)
@@ -23,6 +38,10 @@ class Settings:
     urlhaus_auth_key: str | None = None
     gemini_api_key: str | None = None
     gemini_model: str = DEFAULT_GEMINI_MODEL
+    llm_provider: str = DEFAULT_LLM_PROVIDER
+    ollama_model: str = DEFAULT_OLLAMA_MODEL
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
+    redact_body: bool = False
     request_timeout: float = 10.0
     max_retries: int = 3
     backoff_seconds: float = 1.0
@@ -31,9 +50,15 @@ class Settings:
     db_path: Path | None = None
     audit_log_path: Path | None = None
     reports_dir: Path | None = None
+    config_dir: Path | None = None
     max_indicators_per_type: int = 15
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "llm_provider", normalize_llm_provider(self.llm_provider))
+        if not str(self.ollama_base_url).strip():
+            object.__setattr__(self, "ollama_base_url", DEFAULT_OLLAMA_BASE_URL)
+        if not str(self.ollama_model).strip():
+            object.__setattr__(self, "ollama_model", DEFAULT_OLLAMA_MODEL)
         if self.db_path is None:
             object.__setattr__(self, "db_path", self.data_dir / DEFAULT_DB_FILENAME)
         if self.audit_log_path is None:
@@ -58,6 +83,11 @@ def _resolve_data_dir() -> Path:
     return Path(raw).expanduser() if raw else DEFAULT_DATA_DIR
 
 
+def _resolve_config_dir() -> Path | None:
+    raw = _clean(os.getenv(CONFIG_DIR_ENV_VAR))
+    return Path(raw).expanduser() if raw else None
+
+
 def load_settings(env_file: str | Path | None = None) -> Settings:
     """Load settings from the environment, seeding from .env in the current directory.
 
@@ -67,10 +97,16 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     env_path = Path(env_file) if env_file is not None else Path.cwd() / ".env"
     load_dotenv(env_path, override=False)
     model = _clean(os.getenv("GEMINI_MODEL")) or DEFAULT_GEMINI_MODEL
+    ollama_model = _clean(os.getenv("OLLAMA_MODEL")) or DEFAULT_OLLAMA_MODEL
+    ollama_base_url = _clean(os.getenv("OLLAMA_BASE_URL")) or DEFAULT_OLLAMA_BASE_URL
     return Settings(
         vt_api_key=_clean(os.getenv("VT_API_KEY")),
         urlhaus_auth_key=_clean(os.getenv("URLHAUS_AUTH_KEY")),
         gemini_api_key=_clean(os.getenv("GEMINI_API_KEY")),
         gemini_model=model,
+        llm_provider=normalize_llm_provider(_clean(os.getenv("LLM_PROVIDER"))),
+        ollama_model=ollama_model,
+        ollama_base_url=ollama_base_url,
         data_dir=_resolve_data_dir(),
+        config_dir=_resolve_config_dir(),
     )

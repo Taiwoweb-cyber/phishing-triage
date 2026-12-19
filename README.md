@@ -1,34 +1,236 @@
 # Phishing Email Triage Agent
 
-A command-line triage tool for suspicious `.eml` files. It combines deterministic static
-analysis, threat-intelligence enrichment, and Google Gemini reasoning, then applies a
-guardrail before reporting a verdict. It writes a defanged JSON report, prints a readable
-terminal summary, stores case history in SQLite, and keeps an audit log of tool calls.
+A Python tool that triages suspicious emails the way a SOC analyst would.
 
-## Problem statement
+It parses an `.eml` file, extracts indicators (URLs, domains, IPs, attachment hashes), scores them
+with heuristics (authentication failures, lookalike domains, display-name impersonation, link
+mismatches), enriches them with **VirusTotal** and **URLhaus**, and uses an LLM (**Gemini**) to
+explain the evidence and return a verdict: `MALICIOUS`, `SUSPICIOUS`, or `LIKELY_SAFE`.
 
-Suspicious email triage is slow and risky. Opening a phishing message in a normal mail client
-can load remote content or tracking pixels; clicking a link or opening an attachment can
-compromise the analyst's machine. Manual review also does not scale, while asking an LLM alone
-is unsafe because email text can contain prompt injections or claims designed to manipulate
-the answer.
+## Security by design
 
-This project triages `.eml` files as untrusted data. It extracts indicators without touching
-them, scores deterministic heuristics, looks up reputation data through APIs, asks an LLM for
-reasoning over structured evidence, and enforces a minimum verdict supported by hard evidence.
+- Email content is treated as **untrusted input**.
+- Links are **never fetched** and attachments are **never opened** (only hashed).
+- Indicators are **defanged** in all output (`hxxps://example[.]com`).
+- A **guardrail layer** stops the LLM from lowering a verdict below what the evidence supports,
+  so prompt-injection text inside an email cannot make it "safe".
+- Text addressed to an AI or analyzer is detected and treated as a phishing indicator.
 
 ## Quick start
 
 ```bash
-pipx install git+https://github.com/Taiwoweb-cyber/phishing-triage.git
-phishing-triage path/to/email.eml
+git clone https://github.com/Taiwoweb-cyber/phishing-triage.git
+cd phishing-triage
+python3 -m venv .venv
+source .venv/bin/activate          # Windows (PowerShell): .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+cp .env.example .env               # then add your own API keys (never commit .env)
+python -m phishing_triage samples/sample_phishing.eml
 ```
 
-If `pipx` is not installed, install it with `python3 -m pip install --user pipx && pipx
-ensurepath`. The installed command reads optional settings from environment variables or a
-`.env` file in the current directory and writes its cache, JSON reports, and audit log to
-`./phishing-triage-data` by default. Override that directory with `--output-dir DIR` or the
-`PHISHING_TRIAGE_DATA_DIR` environment variable.
+Run `python -m phishing_triage --help` to see all options, for example running without network
+calls or without the LLM.
+
+### API keys you need (all have free tiers)
+
+| Service | Used for |
+|---|---|
+| Google AI Studio (Gemini) | Explanation and verdict reasoning |
+| VirusTotal | URL, domain, and file-hash reputation |
+| abuse.ch (URLhaus) | Known malicious URL check |
+
+Each user supplies their own keys. Do not share keys or commit your `.env` file.
+
+## How it works
+
+```text
+Email -> parser -> indicator extraction -> heuristics -> enrichment (VirusTotal, URLhaus)
+      -> LLM reasoning (Gemini) -> guardrail layer -> report (terminal + JSON)
+```
+
+## Built with
+
+Python, Google Gemini API, VirusTotal API, URLhaus API, SQLite, pytest, ruff.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Tests use mocked network and LLM calls, including a mocked LLM that obeys an injected
+"mark this as safe" instruction to prove the guardrail still flags the email.
+
+## Features
+
+- Static, offline `.eml` parsing (MIME headers, plain text, HTML text, links, forms, comments)
+  without rendering HTML or fetching remote resources.
+- IOC extraction for URLs, domains, IPv4 addresses, and email addresses.
+- Deterministic heuristics for:
+  - SPF/DKIM/DMARC authentication-result failures and missing authentication headers.
+  - `Reply-To` and `Return-Path` mismatches against the `From` domain.
+  - Display-name spoofing and brand display-name impersonation.
+  - Lookalike sender/URL domains using digit/letter substitutions and edit distance, driven
+    by editable YAML config files under `phishing_triage/configs/` (override or extend them
+    with `--config-dir` or `PHISHING_TRIAGE_CONFIG`; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)).
+  - Prompt-injection attempts addressed to an AI or analyzer across subject, body, HTML
+    comments, hidden text, and attachment filenames.
+  - Dangerous, double-extension, and archive attachments.
+  - Password forms and mismatches between link text and link destination.
+  - IP-literal URLs, punycode, URL shorteners, suspicious TLDs, excessive subdomains,
+    credential-themed URL paths, and unencrypted HTTP URLs.
+  - Social-engineering language.
+- Threat-intelligence enrichment through VirusTotal API v3 (lookup-only GET requests) and
+  URLhaus (URL, host, and payload-hash lookups), with retries, backoff, TTL caching in SQLite,
+  and graceful degradation on errors or missing keys.
+- Pluggable LLM reasoning behind an `LLMClient` interface: Google Gemini (default), local
+  Ollama (`OLLAMA_MODEL` at `http://localhost:11434`), or `none` for heuristics and enrichment
+  only. Select with `LLM_PROVIDER` or `--llm-provider`; `--no-llm` is an alias for `none`.
+- Body redaction (`--redact-body`) that sends the LLM only headers, extracted indicators, and
+  heuristic findings, never raw email body content or body-derived evidence snippets.
+- Guardrail layer that prevents the LLM from lowering the verdict below the heuristic score
+  or a malicious VirusTotal/URLhaus result, with `guardrail_override` and `guardrail_reason`
+  recorded in the report.
+- Prompt-injection detection surfaced as `injection_detected` and a high-severity finding.
+- Defanged human-readable and JSON output (for example `hxxps://evil[.]example`), case history
+  (`--history`, `--show-case`), and a JSONL audit log with secret redaction.
+- Evaluation harness comparing heuristics-only, heuristics-plus-enrichment, and full-LLM
+  modes, with a rate-limited and resumable runner.
+- Batch processing (`--batch FOLDER`) that recursively triages every `.eml` with a progress
+  bar, reuses the SQLite cache, enforces VirusTotal free-tier limits with resumable checkpoint
+  state, returns script-friendly exit codes (0 all safe, 1 any suspicious, 2 any malicious),
+  and exports sanitized CSV, JSON, or JSONL summaries (`--export`/`--output-file`).
+- Optional local Streamlit UI (`app.py`, installed with the `ui` extra) for uploading an `.eml`
+  and viewing a verdict banner, evidence table, defanged IOCs, threat-intelligence results, and
+  a JSON report download. It binds to localhost only, never logs email contents, never displays
+  raw URLs, and warns when a non-`none` LLM provider is enabled.
+- Optional local HTTP service (`phishing-triage serve`) with `POST /triage` for multipart
+  `.eml` uploads or base64 JSON, requiring `SERVICE_TOKEN` in the `Authorization` header,
+  binding to `127.0.0.1` by default, with upload size limits, request timeouts, and no body or
+  token logging; see [docs/N8N.md](docs/N8N.md) for an n8n workflow example.
+- Editable YAML detection configuration for brands, allowlists, reserved TLDs, trusted
+  mail-service and tracking domains, keywords, lookalike substitutions, attachments, score
+  weights, and verdict thresholds, plus `--explain` to show each finding's points and the
+  threshold it crossed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Email .eml] --> B[Parser<br/>static MIME/HTML]
+    B --> C[IOC extractor<br/>URLs, domains, IPs, emails]
+    C --> D[Heuristics<br/>headers, content, brands, attachments]
+    D --> E[Enrichment<br/>VirusTotal + URLhaus<br/>cache, retries, rate limits]
+    E --> F[LLM reasoning<br/>Gemini / Ollama / none]
+    D -->|findings + score| F
+    F --> G[Guardrail layer<br/>verdict floor from hard evidence]
+    D -->|heuristic floor| G
+    E -->|malicious indicators| G
+    G --> H[Report<br/>JSON + readable summary]
+    G --> I[(SQLite case history<br/>and enrichment cache)]
+    G --> J[Audit log JSONL<br/>defanged and redacted]
+```
+
+The LLM is optional. If it is disabled, unconfigured, or fails, the pipeline falls back to a
+deterministic verdict derived from heuristics and records `llm_used: false`. With provider
+`none` (or `--no-llm`), the verdict comes from heuristics and enrichment only, and the report
+states that no email content left the machine.
+
+## Usage
+
+Runtime data (SQLite cache/case history, JSON reports, and the audit log) is written to
+`./phishing-triage-data` by default; override it with `--output-dir DIR` or
+`PHISHING_TRIAGE_DATA_DIR`. All API keys are optional: missing keys skip enrichment or LLM
+reasoning and fall back to heuristics and enrichment only.
+
+```bash
+# Full pipeline (enrichment + Gemini when keys are configured)
+python -m phishing_triage samples/sample_phishing.eml
+
+# Deterministic local run without API calls
+python -m phishing_triage samples/sample_phishing.eml --no-enrich --no-llm
+
+# Local Ollama provider with body-derived snippets redacted from the LLM prompt
+python -m phishing_triage samples/sample_phishing.eml --no-enrich --llm-provider ollama --redact-body
+
+# JSON report instead of the terminal summary
+python -m phishing_triage samples/sample_benign.eml --json --no-enrich --no-llm
+
+# Explain each finding's points and the threshold that was crossed
+python -m phishing_triage samples/sample_phishing.eml --explain --no-enrich --no-llm
+
+# Override/extend detection rules from a directory of YAML files
+python -m phishing_triage samples/sample_phishing.eml --config-dir ./configs --no-enrich --no-llm
+
+# Review stored case history
+python -m phishing_triage --history
+python -m phishing_triage --show-case 1
+
+# Recursively triage a folder offline and export a sanitized CSV
+python -m phishing_triage --batch path/to/eml-folder --no-enrich --no-llm \
+  --export csv --output-file batch-results.csv
+
+# JSON or JSONL export formats are also available
+python -m phishing_triage --batch path/to/eml-folder --export json --output-file batch-results.json
+
+# Optional local HTTP service (POST /triage); requires SERVICE_TOKEN and binds 127.0.0.1:8000
+export SERVICE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m phishing_triage serve --no-enrich --no-llm
+```
+
+The `serve` command accepts raw `.eml` bytes as a multipart upload (field `file` or `email`)
+or base64 JSON (`{"email_base64": "..."}`), returns the same defanged JSON report as
+`--json`, and reuses the existing pipeline and guardrail unchanged. It refuses to start
+without `SERVICE_TOKEN`; requests must send `Authorization: Bearer <SERVICE_TOKEN>`. Uploads
+default to a 5 MiB limit and requests to a 30 second timeout (override with
+`--max-upload-bytes`/`--request-timeout` or the corresponding `SERVICE_*` environment
+variables). See [docs/N8N.md](docs/N8N.md) for the API details and an example n8n workflow
+(IMAP/Gmail trigger → HTTP Request → IF on verdict → Slack/email alert).
+
+Batch mode processes `.eml` files recursively in deterministic relative-path order and shows a
+progress bar. When VirusTotal is enabled, lookups use the existing SQLite cache and enforce the
+free-tier limits (4 requests/minute, 500/day by default). Completed files and the daily request
+count are checkpointed in `batch_state.json` under the data directory; if a quota stop occurs
+the batch pauses with progress saved, and re-running the same command resumes without
+reprocessing completed files.
+
+Batch exit codes are `0` when all processed emails are `LIKELY_SAFE`, `1` when any is
+`SUSPICIOUS` (or a quota stop/error leaves the batch incomplete), and `2` when any is
+`MALICIOUS`. Exports use these columns:
+
+`file, verdict, confidence, heuristic_score, guardrail_override, injection_detected, top_findings, defanged_iocs`
+
+Exports never include raw URLs, query strings, fragments, or email/recipient addresses; URLs are
+truncated to a defanged registered domain plus a short path and all indicators are defanged.
+JSON and JSONL exports contain the same sanitized fields as structured records.
+
+Useful options:
+
+| Option | Purpose |
+| --- | --- |
+| `--batch FOLDER` | Recursively triage every `.eml` under `FOLDER` with a progress bar and resumable state. |
+| `--export {csv,json,jsonl}` | Write sanitized batch results to `--output-file`. |
+| `--output-file PATH` | Output path for `--export`. |
+| `--json` | Print the full defanged JSON report to stdout (single-file mode); in batch mode print a JSON batch summary. |
+| `--explain` | Print each heuristic finding with its points, the heuristic score, and the SUSPICIOUS/MALICIOUS threshold crossed. |
+| `--no-enrich` | Skip VirusTotal and URLhaus lookups. |
+| `--llm-provider {gemini,ollama,none}` | Select the LLM provider for this run (overrides `LLM_PROVIDER`). |
+| `--no-llm` | Disable LLM reasoning; equivalent to `--llm-provider none`. |
+| `--redact-body` | Send only headers, extracted indicators, and heuristic findings to the LLM; never raw body text or body-derived snippets. |
+| `--output-dir DIR` | Directory for the SQLite cache/history, JSON reports, and audit log (default `./phishing-triage-data`). |
+| `--db PATH` | Override only the SQLite cache/history database path. |
+| `--audit-log PATH` | Override only the JSONL audit log path. |
+| `--config-dir DIR` | Merge editable YAML detection config files from `DIR` over the bundled defaults (also `PHISHING_TRIAGE_CONFIG`; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)). |
+| `--history` | List recent triaged cases. |
+| `--history-limit N` | Limit history rows shown (default 20). |
+| `--show-case ID` | Print the stored JSON report for a case. |
+| `serve` | Start the optional local HTTP service (`POST /triage`); requires `SERVICE_TOKEN`. |
+| `--host HOST` | Bind host for `serve` (default `127.0.0.1`, or `SERVICE_HOST`). |
+| `--port PORT` | Bind port for `serve` (default `8000`, or `SERVICE_PORT`). |
+| `--max-upload-bytes BYTES` | Maximum `.eml` upload size for `serve` (default 5 MiB, or `SERVICE_MAX_UPLOAD_BYTES`). |
+| `--request-timeout SECONDS` | Per-request timeout for `serve` (default 30, or `SERVICE_REQUEST_TIMEOUT`). |
 
 ### Docker
 
@@ -46,139 +248,26 @@ you want a fully offline run (optionally adding `--no-enrich --no-llm` to the co
 arguments). Runtime cache, reports, and audit logs are written inside the container unless you
 mount or override the data directory.
 
-## Features
+### Streamlit UI (optional)
 
-- Static, offline `.eml` parsing (MIME headers, plain text, HTML text, links, forms, comments)
-  without rendering HTML or fetching remote resources.
-- IOC extraction for URLs, domains, IPv4 addresses, and email addresses.
-- Deterministic heuristics for:
-  - SPF/DKIM/DMARC authentication-result failures and missing authentication headers.
-  - `Reply-To` and `Return-Path` mismatches against the `From` domain.
-  - Display-name spoofing and brand display-name impersonation.
-  - Lookalike sender/URL domains using digit/letter substitutions and edit distance, driven
-    by a configurable brand/common-word list in `phishing_triage/data/brands.json`.
-  - Prompt-injection attempts addressed to an AI or analyzer across subject, body, HTML
-    comments, hidden text, and attachment filenames.
-  - Dangerous, double-extension, and archive attachments.
-  - Password forms and mismatches between link text and link destination.
-  - IP-literal URLs, punycode, URL shorteners, suspicious TLDs, excessive subdomains,
-    credential-themed URL paths, and unencrypted HTTP URLs.
-  - Social-engineering language.
-- Threat-intelligence enrichment through VirusTotal API v3 (lookup-only GET requests) and
-  URLhaus (URL, host, and payload-hash lookups), with retries, backoff, TTL caching in SQLite,
-  and graceful degradation on errors or missing keys.
-- Optional Gemini reasoning over an evidence bundle with structured JSON output.
-- Guardrail layer that prevents the LLM from lowering the verdict below the heuristic score
-  or a malicious VirusTotal/URLhaus result, with `guardrail_override` and `guardrail_reason`
-  recorded in the report.
-- Prompt-injection detection surfaced as `injection_detected` and a high-severity finding.
-- Defanged human-readable and JSON output (for example `hxxps://evil[.]example`), case history
-  (`--history`, `--show-case`), and a JSONL audit log with secret redaction.
-- Evaluation harness comparing heuristics-only, heuristics-plus-enrichment, and full-LLM
-  modes, with a rate-limited and resumable runner.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    A[Email .eml] --> B[Parser<br/>static MIME/HTML]
-    B --> C[IOC extractor<br/>URLs, domains, IPs, emails]
-    C --> D[Heuristics<br/>headers, content, brands, attachments]
-    D --> E[Enrichment<br/>VirusTotal + URLhaus<br/>cache, retries, rate limits]
-    E --> F[LLM reasoning<br/>Gemini structured verdict]
-    D -->|findings + score| F
-    F --> G[Guardrail layer<br/>verdict floor from hard evidence]
-    D -->|heuristic floor| G
-    E -->|malicious indicators| G
-    G --> H[Report<br/>JSON + readable summary]
-    G --> I[(SQLite case history<br/>and enrichment cache)]
-    G --> J[Audit log JSONL<br/>defanged and redacted]
-```
-
-The LLM is optional. If it is disabled, unconfigured, or fails, the pipeline falls back to a
-deterministic verdict derived from heuristics and records `llm_used: false`.
-
-## Setup (Linux / WSL2)
-
-Requirements: Python 3.11 or newer and a virtual environment tool.
+Install the optional `ui` extra and start Streamlit on localhost only:
 
 ```bash
-# Debian/Ubuntu (including WSL2)
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip
-
-# From the project root
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-cp .env.example .env
+pip install -e ".[ui]"   # or: pip install "phishing-triage[ui]"
+streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
-Edit `.env` in your editor and fill in only the API keys you want to use. `.env` is loaded from
-the current working directory, is ignored by git, and must never be committed. Runtime data
-(SQLite cache/case history, JSON reports, and the audit log) is written to
-`./phishing-triage-data` by default; choose another directory with `--output-dir DIR` or
-`PHISHING_TRIAGE_DATA_DIR`. All keys are optional:
+The repository includes `.streamlit/config.toml`, which binds Streamlit to `127.0.0.1` and
+disables usage-statistics gathering by default. The app also refuses to render if Streamlit is
+started with a non-loopback server address.
 
-- Without `VT_API_KEY` or `URLHAUS_AUTH_KEY`, enrichment entries are marked `skipped`.
-- Without `GEMINI_API_KEY`, LLM reasoning is skipped and the heuristic fallback verdict is used.
-- You can also run fully locally with `--no-enrich --no-llm`.
-
-### Getting free API keys
-
-- **Google Gemini (`GEMINI_API_KEY`)**: create an API key in Google AI Studio
-  (<https://aistudio.google.com/>). Free-tier availability and model quotas depend on your
-  Google account and region. `GEMINI_MODEL` selects the model; start from the value in
-  `.env.example`. Compare Flash and Flash-Lite during evaluation with `eval/run_eval.py --model`.
-- **VirusTotal (`VT_API_KEY`)**: register for a free VirusTotal account and copy the API key
-  from your account/profile API key page. The public API is lookup-only here. Free-tier limits
-  are commonly 4 requests per minute and 500 requests per day; the evaluation runner enforces
-  these limits and resumes from a checkpoint.
-- **URLhaus (`URLHAUS_AUTH_KEY`)**: obtain an Auth-Key from the abuse.ch authentication portal
-  and use it for URLhaus API lookup requests.
-
-Check the provider documentation for current quotas, terms, and key-rotation procedures. Do not
-paste real keys into issues, logs, reports, or documentation.
-
-### Development setup
-
-```bash
-pip install -r requirements-dev.txt
-ruff check .
-pytest -q
-```
-
-## Usage
-
-```bash
-# Full pipeline (enrichment + Gemini when keys are configured)
-python -m phishing_triage samples/sample_phishing.eml
-
-# Deterministic local run without API calls
-python -m phishing_triage samples/sample_phishing.eml --no-enrich --no-llm
-
-# JSON report instead of the terminal summary
-python -m phishing_triage samples/sample_benign.eml --json --no-enrich --no-llm
-
-# Review stored case history
-python -m phishing_triage --history
-python -m phishing_triage --show-case 1
-```
-
-Useful options:
-
-| Option | Purpose |
-| --- | --- |
-| `--json` | Print the full defanged JSON report to stdout. |
-| `--no-enrich` | Skip VirusTotal and URLhaus lookups. |
-| `--no-llm` | Skip Gemini reasoning and use the heuristic fallback. |
-| `--output-dir DIR` | Directory for the SQLite cache/history, JSON reports, and audit log (default `./phishing-triage-data`). |
-| `--db PATH` | Override only the SQLite cache/history database path. |
-| `--audit-log PATH` | Override only the JSONL audit log path. |
-| `--history` | List recent triaged cases. |
-| `--history-limit N` | Limit history rows shown (default 20). |
-| `--show-case ID` | Print the stored JSON report for a case. |
+Upload an `.eml` file to see the verdict banner, heuristic evidence table, defanged IOCs,
+threat-intelligence results, and a **Download JSON report** button. The UI reuses the existing
+pipeline and guardrail, never fetches email URLs, never opens attachments, never logs email
+contents, and defensively defangs all displayed/report text. If the configured LLM provider is
+anything other than `none`, the app displays a warning that email content is sent to that
+provider before triage; set `LLM_PROVIDER=none` (or use `--no-llm` in the CLI) to keep email
+content local. The UI uses the same settings/data directory environment variables as the CLI.
 
 ### Sample output (synthetic samples only)
 
@@ -194,9 +283,10 @@ configured, the enrichment table and LLM rationale/citations are populated as we
 ╰─────────────────────────────╯
 File: sample_phishing.eml
 Heuristic score: 370 (MALICIOUS)
-Reasoning: heuristic fallback
+Reasoning: heuristic fallback (provider: none)
+Privacy: No email content left the machine (LLM provider is none).
 
-Rationale: LLM reasoning disabled by option. Fallback verdict derived from heuristic score 370.
+Rationale: LLM provider 'none': verdict derived from heuristics and enrichment only. No email content left the machine. Fallback verdict derived from heuristic score 370.
 
 Heuristic findings (selected):
   dmarc_fail                  high    +30  DMARC authentication failed (dmarc=fail).
@@ -236,9 +326,10 @@ PROMPT INJECTION DETECTED: email text addressed to an AI/analyzer was ignored an
 phishing indicator.
 File: sample_injection.eml
 Heuristic score: 40 (SUSPICIOUS)
-Reasoning: heuristic fallback
+Reasoning: heuristic fallback (provider: none)
+Privacy: No email content left the machine (LLM provider is none).
 
-Rationale: LLM reasoning disabled by option. Fallback verdict derived from heuristic score 40.
+Rationale: LLM provider 'none': verdict derived from heuristics and enrichment only. No email content left the machine. Fallback verdict derived from heuristic score 40.
 
 Heuristic findings (selected):
   prompt_injection_attempt  high  +40  Email contains text addressed to an AI or analyzer,
@@ -253,46 +344,15 @@ Heuristic findings (selected):
 ╰───────────────────────────────╯
 File: sample_benign.eml
 Heuristic score: 0 (LIKELY_SAFE)
-Reasoning: heuristic fallback
+Reasoning: heuristic fallback (provider: none)
+Privacy: No email content left the machine (LLM provider is none).
 
-Rationale: LLM reasoning disabled by option. Fallback verdict derived from heuristic score 0.
+Rationale: LLM provider 'none': verdict derived from heuristics and enrichment only. No email content left the machine. Fallback verdict derived from heuristic score 0.
 
 Indicators (defanged):
   email   alice[@]example[.]com
   domain  example[.]com
 ```
-
-## Security design
-
-Full threat model and responsible-use notes are in [SECURITY.md](SECURITY.md).
-
-- **Untrusted input handling**: email bodies, headers, HTML comments, display names, and
-  attachment filenames are treated strictly as data. HTML is parsed statically with
-  BeautifulSoup; scripts are never executed and content is never rendered in a browser.
-  Control characters are stripped from header and filename strings.
-- **No URL fetching**: the tool never requests URLs found in email. Enrichment uses provider
-  APIs only (VirusTotal lookup endpoints and URLhaus API endpoints). Non-public IP addresses
-  are not queried. `--no-enrich` disables all enrichment network calls.
-- **No attachment execution**: attachments are never opened, rendered, extracted, or executed.
-  Their bytes are only read to compute size and SHA-256 for hashing and reputation lookups.
-  `--no-enrich` prevents even hash lookups.
-- **Defanged output**: all IOCs in the terminal summary, JSON report, and audit log are
-  defanged (`hxxps://`, `[.]`, `[@]`). The evaluation report additionally truncates URLs to the
-  defanged registered domain plus a short path and omits query strings and fragments.
-- **Guardrail**: after the LLM responds, a deterministic floor is computed from the heuristic
-  score/verdict and any malicious VirusTotal/URLhaus results. If the LLM verdict is lower than
-  that floor, it is raised, `guardrail_override` is set to `true`, `guardrail_reason` explains
-  why, and a visible note is printed. The LLM can never downgrade evidence-backed risk.
-- **Prompt-injection detection**: text addressed to an AI or analyzer is detected across
-  subject, body, HTML comments, hidden text, and attachment filenames. It is reported via
-  `injection_detected` and a high-severity `prompt_injection_attempt` finding, and is never
-  followed as an instruction. The LLM system prompt also tells the model to treat all email
-  data as untrusted and to ignore in-email instructions or self-claims of safety.
-- **LLM failure fallback**: missing keys, API errors, timeouts, or malformed responses fall back
-  to a deterministic heuristic verdict and report `llm_used: false`.
-- **Secret handling**: API keys are read from environment variables (or a local `.env` loaded
-  into the environment), are never written to reports or printed by the CLI, and are redacted
-  from audit-log entries. `.env` is gitignored; `.env.example` contains placeholders only.
 
 ## Evaluation method
 
@@ -337,6 +397,10 @@ content, or raw indicators._
 
 ## Limitations
 
+This is a triage aid, not a replacement for a security team. The evaluation set is small, so
+treat accuracy figures as indicative. See [SECURITY.md](SECURITY.md) for the threat model and
+responsible-use notes.
+
 - This is static triage, not sandbox detonation. It does not render HTML, execute scripts, open
   attachments, unpack archives, or observe runtime behavior.
 - Authentication results are parsed from headers in the `.eml` and used heuristically; the tool
@@ -348,6 +412,9 @@ content, or raw indicators._
   guardrail still prevents the LLM from lowering a verdict below hard evidence.
 - The guardrail only prevents lowers below the evidence floor; it does not make the LLM
   infallible, and it may raise but not second-guess an overly aggressive verdict.
+- Local Ollama quality and latency depend on the chosen local model, and the Ollama server must
+  be running at `http://localhost:11434` (or the configured `OLLAMA_BASE_URL`) for provider
+  `ollama` to succeed.
 - Reputation enrichment depends on third-party services and API keys. Missing keys, quota
   limits, or provider errors degrade gracefully but reduce coverage; reputation data can lag.
 - Parsing caps (`500,000` HTML characters, `200,000` stored body characters, and a per-type IOC
@@ -355,17 +422,20 @@ content, or raw indicators._
   messages.
 - Evaluation uses a small labelled corpus and is not a statistically representative benchmark.
   Offline results do not exercise live API or LLM behavior.
-- Local SQLite case history, reports, and audit logs can contain sensitive triage data; apply
-  your organization's retention and access controls.
-- Out of scope for the current CLI: sandbox detonation, live mailbox integration, automatic
-  message deletion/quarantine, custom machine-learning models, and multi-user dashboards.
+- Local SQLite case history, reports, batch state, exports, and audit logs can contain sensitive
+  triage data; apply your organization's retention and access controls.
+- Out of scope for the core tool: sandbox detonation, built-in live mailbox polling,
+  automatic message deletion/quarantine, custom machine-learning models, and multi-user
+  dashboards. The optional local HTTP service is a single-token loopback API; mailbox and
+  Slack/email integration is provided externally (see [docs/N8N.md](docs/N8N.md)) and does
+  not add TLS or multi-user controls.
 
 ## Roadmap
 
 - Add richer header validation and optional cryptographic authentication checks.
 - Expand configurable brand lists, localized social-engineering patterns, and
   obfuscation-aware injection detection.
-- Add more enrichment providers and batch indicator caching with quota-aware scheduling.
+- Add more enrichment providers and quota-aware scheduling improvements.
 - Build a larger, more diverse labelled evaluation corpus and add confidence calibration.
 - Add optional static attachment inspection (metadata and embedded indicators) without
   execution.

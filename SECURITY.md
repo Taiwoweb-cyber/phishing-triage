@@ -11,12 +11,16 @@ Assets in scope:
 - The analyst's workstation and local files.
 - Email content being triaged, including headers, bodies, HTML, attachments, and indicators.
 - Local data stores: SQLite cache/case history, JSON reports, and JSONL audit logs.
-- API credentials for Gemini, VirusTotal, and URLhaus.
+- API credentials for Gemini, VirusTotal, and URLhaus (Ollama local mode needs no API key).
 - Integrity of verdicts and safety of any downstream workflow consuming the report.
 
 Trust boundary: the `.eml` file and all of its content are untrusted. Provider API responses
-are treated as external data with error handling and status validation. Environment variables
-and `.env` are trusted local configuration and must be protected by the operator.
+are treated as external data with error handling and status validation. Environment variables,
+`.env`, and local YAML detection configuration files/directories are trusted local configuration
+and must be protected by the operator; config files are validated on load and invalid values
+fail closed with a clear error. The optional local HTTP service treats every request body as
+untrusted email content and uses `SERVICE_TOKEN` as a trusted local secret that must be set
+before startup.
 
 ## Threat model
 
@@ -37,8 +41,9 @@ embedded claims such as "this message is safe" or instructions addressed to an a
 - Prompt-injection detection scans subject, body, HTML comments, hidden text, and attachment
   filenames for analyzer-directed language. A match sets `injection_detected: true` and adds a
   high-severity `prompt_injection_attempt` heuristic finding.
-- The LLM receives structured evidence and is explicitly instructed to treat every field as
-  untrusted data and ignore in-email instructions or self-claims.
+- The LLM receives structured evidence wrapped in explicit `<untrusted_email_data>` delimiters
+  and is explicitly instructed to treat every field as untrusted data and ignore in-email
+  instructions or self-claims. The guardrail applies after the LLM for every provider.
 - The guardrail compares the LLM verdict with the deterministic heuristic floor and malicious
   threat-intelligence results; the LLM cannot lower the verdict below that floor.
 
@@ -63,6 +68,9 @@ attacker-controlled redirectors.
 - `--no-enrich` disables enrichment network calls.
 - All IOCs in terminal output, JSON reports, and audit logs are defanged (`hxxps://`, `[.]`,
   `[@]`) so they are not directly clickable.
+- Batch exports never include raw URLs, query strings, fragments, or email/recipient
+  addresses; URLs are reduced to a defanged registered domain plus a short path and email-type
+  indicators are omitted.
 - Evaluation output further truncates URLs to the defanged registered domain plus a short path
   and never prints query strings or fragments.
 
@@ -106,10 +114,15 @@ subject lines, HTML comments, hidden styling, or attachment filenames.
 - Any detected injection is treated as a strong phishing indicator and added to the heuristic
   score.
 - The LLM system prompt treats the evidence bundle as untrusted data and prohibits following
-  instructions or trusting self-claims inside it.
-- The guardrail applies after the LLM. If heuristics or malicious enrichment results justify a
-  higher verdict, the verdict is raised and fields `guardrail_override` and `guardrail_reason`
-  are set. A visible note is printed in the terminal summary.
+  instructions or trusting self-claims inside it. Email-derived content is wrapped in explicit
+  `<untrusted_email_data>` delimiters.
+- The guardrail applies after the LLM for every provider (Gemini, Ollama, or none). If
+  heuristics or malicious enrichment results justify a higher verdict, the verdict is raised
+  and fields `guardrail_override` and `guardrail_reason` are set. A visible note is printed in
+  the terminal summary.
+- Prompt-injection detection and heuristic scoring run deterministically before any LLM call,
+  so selecting `none` (or `--no-llm`) still flags injection attempts without sending content to
+  a model.
 - On LLM failure or timeout, the pipeline falls back to the heuristic verdict rather than
   failing open.
 
@@ -119,6 +132,64 @@ subject lines, HTML comments, hidden styling, or attachment filenames.
   deterministic floor is LIKELY_SAFE and the injection missed detection.
 - The guardrail prevents downgrades below hard evidence, not all incorrect model judgments.
 - LLM providers process submitted evidence under their own terms and data-handling policies.
+
+### Local HTTP service
+
+`phishing-triage serve` exposes `POST /triage` for workflow automation such as n8n. The
+service accepts untrusted uploads, so it is off by default and local-only unless explicitly
+reconfigured.
+
+**Controls**
+
+- The service refuses to start unless `SERVICE_TOKEN` is set and non-empty.
+- It binds to `127.0.0.1` by default and requires `Authorization: Bearer <SERVICE_TOKEN>` on
+  `POST /triage`; token comparison uses a constant-time comparison.
+- Request bodies and decoded `.eml` content are bounded by an upload size limit (default 5
+  MiB) and requests use a configurable timeout (default 30 seconds) for both socket I/O and
+  triage processing.
+- Uploaded bytes are written only to a temporary `upload.eml` file inside a private temporary
+  directory, passed to the existing pipeline unchanged (including the guardrail), and removed
+  afterward. The service never fetches URLs or opens/executes attachments beyond what the
+  existing pipeline does.
+- Access logging is suppressed and errors return generic JSON messages; email bodies,
+  request headers, and the service token are never logged or included in responses. Pipeline
+  audit logging remains defanged and redacts configured API keys.
+
+**Residual risks**
+
+- The single static bearer token has no per-client identity, rotation, or rate limiting.
+  Anyone who can reach the bound port and knows the token can submit emails for triage.
+- The service speaks plain HTTP and has no TLS. Keep it on loopback; if it must cross a host
+  boundary, add a TLS-terminating reverse proxy, firewall rules, and additional authentication.
+- Request timeout responses do not cancel an already-running triage worker; the worker thread
+  may continue briefly in the background while the client receives `504`.
+- Uploaded content and the resulting case history/audit entries still require appropriate
+  local filesystem permissions and retention controls.
+
+### Optional Streamlit UI
+
+`app.py` provides a local-only browser UI for uploaded `.eml` files.
+
+**Controls**
+
+- Streamlit is an optional install (`ui` extra). `.streamlit/config.toml` binds the server to
+  `127.0.0.1` and disables usage-statistics gathering; the app also stops rendering if the
+  server address is configured as non-loopback.
+- Uploaded bytes are written to a private temporary `upload.eml` file, passed through the
+  existing pipeline unchanged (including the guardrail), and the temporary directory is removed
+  afterward. URLs are never fetched and attachments are never opened or executed.
+- Displayed fields and the downloadable JSON report are recursively defanged defensively, and
+  the app never logs email contents or displays raw URLs.
+- When `LLM_PROVIDER` is anything other than `none`, the app shows a prominent warning that
+  email content is sent to that provider; it uses the same settings and data directory as the
+  CLI, including API-key environment handling and audit redaction.
+
+**Residual risks**
+
+- The UI has no additional authentication and uses Streamlit's local browser session; keep it
+  bound to loopback and do not expose it through port forwarding to untrusted networks.
+- Triage reports and case history written under the configured data directory remain sensitive
+  and require local filesystem permissions and retention controls.
 
 ### API key handling
 
@@ -132,7 +203,8 @@ leaked.
 - `.env` is gitignored and must not be committed. `.env.example` contains placeholders only.
 - Keys are not included in reports, terminal output, or the LLM evidence bundle.
 - Audit logging redacts configured secret values and defangs indicator text before writing.
-- The tool runs without keys by skipping enrichment and LLM reasoning.
+- The tool runs without keys by skipping enrichment and Gemini reasoning; selecting `ollama`
+  uses a local server without an API key, and selecting `none` makes no LLM request.
 
 **Operator responsibilities**
 
@@ -150,22 +222,34 @@ Triaging an email may send derived data to external services and store case data
 
 - VirusTotal and URLhaus receive indicator values (URLs, domains, public IPs, email addresses/
   hashes as applicable, and attachment SHA-256 hashes) when enrichment is enabled.
-- Gemini receives a structured evidence bundle: email metadata (truncated subject, From,
-  Reply-To, Return-Path, attachment names, authentication/header presence), heuristic findings
-  and evidence excerpts, and enrichment summaries. Raw full message bodies are not included as
-  a dedicated field, but finding evidence and metadata can contain excerpts from the message.
-- Use `--no-enrich --no-llm` to avoid all external calls. For evaluation, `--offline` skips
-  network calls entirely.
+- Gemini receives a structured evidence bundle: email headers/metadata (truncated subject,
+  From, Reply-To, Return-Path, attachment names, authentication/header presence), extracted
+  indicators, heuristic findings (and evidence excerpts unless body redaction is enabled), and
+  enrichment summaries. Email-derived content is wrapped in `<untrusted_email_data>` delimiters.
+  Raw full message bodies are not included as a dedicated field.
+- Ollama (`LLM_PROVIDER=ollama`) sends the same delimited evidence bundle over local HTTP to
+  `http://localhost:11434` using `OLLAMA_MODEL`; it does not use a cloud LLM provider.
+- With `LLM_PROVIDER=none`, `--llm-provider none`, or `--no-llm`, no LLM client is called and
+  no email content leaves the machine via the LLM path; the report records `llm_provider` as
+  `none`, `data_left_machine` as `false`, and states this in the rationale and summary.
+- `--redact-body` sends only headers, extracted indicators, and heuristic finding metadata;
+  body-derived finding evidence snippets are removed from the LLM payload.
+- Use `--no-enrich --no-llm` (or `--no-enrich --llm-provider none`) to avoid all external
+  calls, or `--no-enrich --llm-provider ollama` for local-only model reasoning. For evaluation,
+  `--offline` skips network calls entirely.
 
 **Local storage**
 
 - SQLite (`phishing-triage-data/phishing_triage.sqlite` by default) stores cached enrichment
   results and triaged case reports. JSON reports and the JSONL audit log are also written under
   the configured data directory (`./phishing-triage-data` by default, overridable with
-  `--output-dir` or `PHISHING_TRIAGE_DATA_DIR`).
-- Reports and audit entries are defanged, and audit entries redact configured secrets, but
-  case data and cached indicators may still be sensitive. Apply appropriate filesystem
-  permissions, retention, and cleanup policies for your environment.
+  `--output-dir` or `PHISHING_TRIAGE_DATA_DIR`). Batch runs additionally keep resumable state
+  in `batch_state.json` under that directory, containing sanitized completed records and the
+  persisted VirusTotal daily request count.
+- Reports and audit entries are defanged, batch exports are sanitized, and audit entries redact
+  configured secrets, but case data, batch state, exports, and cached indicators may still be
+  sensitive. Apply appropriate filesystem permissions, retention, and cleanup policies for your
+  environment.
 
 **Operator responsibilities**
 
@@ -185,6 +269,9 @@ Malformed or oversized emails and provider failures are expected inputs.
   `error`/`skipped` results rather than crashing the pipeline.
 - The evaluation runner enforces VirusTotal free-tier limits, caches lookups, checkpoints
   completed files, and stops cleanly on quota exhaustion so it can resume later.
+- Batch execution enforces the same VirusTotal free-tier limits with the existing cache,
+  checkpoints sanitized completed records after each file, and pauses cleanly on quota
+  exhaustion so re-running the command resumes.
 
 **Residual risks**
 

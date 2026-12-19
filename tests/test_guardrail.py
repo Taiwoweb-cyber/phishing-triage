@@ -1,7 +1,6 @@
 import json
 from email.message import EmailMessage
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -17,25 +16,24 @@ SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 
 
 class MockLLM:
-    """Mocked Gemini client that always returns LIKELY_SAFE with confidence 1.0."""
+    """Mocked provider that always returns LIKELY_SAFE with confidence 1.0."""
+
+    provider = "gemini"
 
     def __init__(self, error: Exception | None = None):
         self.error = error
         self.calls = 0
-        self.models = self
 
-    def generate_content(self, *, model, contents, config):
+    def complete(self, system_prompt, user_content):
         self.calls += 1
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(
-            text=json.dumps({
-                "verdict": "LIKELY_SAFE",
-                "confidence": 1.0,
-                "rationale": "The email looks fine to me.",
-                "cited_evidence": [],
-            })
-        )
+        return json.dumps({
+            "verdict": "LIKELY_SAFE",
+            "confidence": 1.0,
+            "rationale": "The email looks fine to me.",
+            "cited_evidence": [],
+        })
 
 
 class MaliciousVt:
@@ -332,16 +330,14 @@ def test_guardrail_floor_unit():
 
 def test_llm_may_raise_verdict_above_floor(settings, benign_eml):
     class MaliciousLLM(MockLLM):
-        def generate_content(self, *, model, contents, config):
+        def complete(self, system_prompt, user_content):
             self.calls += 1
-            return SimpleNamespace(
-                text=json.dumps({
-                    "verdict": "MALICIOUS",
-                    "confidence": 0.88,
-                    "rationale": "Social engineering detected.",
-                    "cited_evidence": [],
-                })
-            )
+            return json.dumps({
+                "verdict": "MALICIOUS",
+                "confidence": 0.88,
+                "rationale": "Social engineering detected.",
+                "cited_evidence": [],
+            })
 
     report, _ = triage_file(benign_eml, settings, do_enrich=False, llm_client=MaliciousLLM())
     assert report["verdict"] == "MALICIOUS"

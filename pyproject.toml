@@ -32,7 +32,13 @@ dependencies = [
     "tldextract>=5.1",
     "rich>=13.7",
     "google-genai>=1.0",
+    "PyYAML>=6.0",
     "pytest>=8.0",
+]
+
+[project.optional-dependencies]
+ui = [
+    "streamlit>=1.30",
 ]
 
 [project.scripts]
@@ -42,4 +48,4 @@ phishing-triage = "phishing_triage.cli:main"
 include = ["phishing_triage*"]
 
 [tool.setuptools.package-data]
-phishing_triage = ["data/*.json"]
+phishing_triage = ["data/*.json", "configs/*.yaml"]
