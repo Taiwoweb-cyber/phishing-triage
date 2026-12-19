@@ -56,17 +56,18 @@ python eval/run_eval.py --offline
 
 ## Adding a heuristic
 
-1. Decide whether the signal belongs in `phishing_triage/heuristics.py`. Brand/common-word
-   lookalike data belongs in `phishing_triage/data/brands.json`; if you add another config file,
-   include it in `[tool.setuptools.package-data]` in `pyproject.toml` so installed packages
-   contain it.
+1. Decide whether the signal belongs in `phishing_triage/heuristics.py`. Tunable detection
+   data belongs in YAML files under `phishing_triage/configs/` (see
+   [docs/CONFIGURATION.md](docs/CONFIGURATION.md)); keep new YAML files included by the existing
+   `configs/*.yaml` package-data rule in `pyproject.toml`.
 2. Implement the check as a focused helper function that reads already-parsed email data and
    IOCs only. Never fetch links, open attachments, or follow instructions found in the email.
    Treat all header, body, HTML, and filename strings as untrusted data.
 3. Add the finding from `run_heuristics()` using `_add(findings, name, severity, points,
    description, evidence)`. Choose a stable snake_case name, a severity consistent with the
-   scoring scale, and points that reflect how strongly the signal indicates phishing. Remember
-   the verdict thresholds: `MALICIOUS` at 60 and `SUSPICIOUS` at 20. Include concrete evidence
+   scoring scale, and points that reflect how strongly the signal indicates phishing. Read
+   configurable weights/thresholds from the resolved `DetectionConfig` rather than hardcoding
+   them; default verdict thresholds are `MALICIOUS` at 60 and `SUSPICIOUS` at 20. Include concrete evidence
    strings; reports defang them automatically, but keep snippets short and avoid raw secrets.
 4. Update the features/limitations documentation in [README.md](README.md) if the heuristic is
    user-visible or changes expected behavior.

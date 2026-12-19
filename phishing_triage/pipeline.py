@@ -11,6 +11,7 @@ from typing import Any
 from .audit import AuditLogger
 from .cache import Store
 from .config import Settings
+from .detection_config import DetectionConfig, load_detection_config
 from .enrichment import enrich
 from .heuristics import (
     INJECTION_FINDING_NAME,
@@ -20,7 +21,7 @@ from .heuristics import (
 )
 from .ioc import extract_iocs
 from .llm import fallback_verdict, reason_verdict
-from .models import EnrichmentResult, HeuristicFinding, Verdict, VerdictResult
+from .models import IOC, EnrichmentResult, HeuristicFinding, Verdict, VerdictResult
 from .parser import parse_eml
 from .report import build_report, write_report
 
@@ -32,12 +33,13 @@ def compute_guardrail_floor(
     findings: list[HeuristicFinding],
     enrichments: list[EnrichmentResult],
     score: int,
+    detection_config: DetectionConfig | None = None,
 ) -> tuple[Verdict, str | None]:
     """Return the minimum verdict hard evidence supports, plus a reason if above LIKELY_SAFE."""
     floor = Verdict.LIKELY_SAFE
     reasons: list[str] = []
 
-    heuristic = heuristic_verdict(score)
+    heuristic = heuristic_verdict(score, detection_config)
     if heuristic is not Verdict.LIKELY_SAFE:
         reasons.append(f"heuristic risk score {score} maps to {heuristic.value}")
         if _VERDICT_RANK[heuristic] > _VERDICT_RANK[floor]:
@@ -61,9 +63,12 @@ def apply_guardrail(
     findings: list[HeuristicFinding],
     enrichments: list[EnrichmentResult],
     score: int,
+    detection_config: DetectionConfig | None = None,
 ) -> VerdictResult:
     """Never let the LLM lower the verdict below what hard evidence supports."""
-    floor, floor_reason = compute_guardrail_floor(findings, enrichments, score)
+    floor, floor_reason = compute_guardrail_floor(
+        findings, enrichments, score, detection_config
+    )
     if floor is Verdict.LIKELY_SAFE or _VERDICT_RANK[verdict_result.verdict] >= _VERDICT_RANK[floor]:
         return replace(verdict_result, guardrail_override=False, guardrail_reason=None)
 
@@ -82,13 +87,30 @@ def build_evidence_bundle(
     findings: list[HeuristicFinding],
     enrichments: list[EnrichmentResult],
     score: int,
+    *,
+    iocs: list[IOC] | None = None,
+    redact_body: bool = False,
+    detection_config: DetectionConfig | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-serializable evidence bundle passed to the LLM.
 
-    Only structured pipeline evidence is sent; raw message bodies are never included.
+    Raw message bodies are never included. With redact_body enabled, heuristic finding
+    evidence snippets are omitted too, leaving headers, extracted indicators, and finding
+    metadata only.
     """
     skipped = sum(1 for e in enrichments if e.status == "skipped")
-    return {
+    finding_items = []
+    for f in findings:
+        item = {
+            "id": f.id,
+            "name": f.name,
+            "severity": f.severity,
+            "points": f.points,
+            "description": f.description,
+            "evidence": [] if redact_body else f.evidence,
+        }
+        finding_items.append(item)
+    bundle: dict[str, Any] = {
         "untrusted_email_metadata": {
             "subject": email.subject[:200],
             "from": f"{email.from_display} <{email.from_address}>".strip(),
@@ -98,20 +120,18 @@ def build_evidence_bundle(
             "has_password_form": email.has_password_form,
             "auth_headers_present": bool(email.auth_headers),
         },
-        "heuristic_score": score,
-        "heuristic_verdict": heuristic_verdict(score).value,
-        "injection_detected": any(f.name == INJECTION_FINDING_NAME for f in findings),
-        "heuristic_findings": [
+        "iocs": [
             {
-                "id": f.id,
-                "name": f.name,
-                "severity": f.severity,
-                "points": f.points,
-                "description": f.description,
-                "evidence": f.evidence,
+                "type": ioc.type.value,
+                "value": ioc.value,
+                "sources": list(ioc.sources),
             }
-            for f in findings
+            for ioc in (iocs or [])
         ],
+        "heuristic_score": score,
+        "heuristic_verdict": heuristic_verdict(score, detection_config).value,
+        "injection_detected": any(f.name == INJECTION_FINDING_NAME for f in findings),
+        "heuristic_findings": finding_items,
         "enrichments": [
             {
                 "id": e.id,
@@ -127,6 +147,9 @@ def build_evidence_bundle(
         ],
         "skipped_enrichments": skipped,
     }
+    if redact_body:
+        bundle["body_redacted"] = True
+    return bundle
 
 
 def triage_file(
@@ -135,6 +158,7 @@ def triage_file(
     *,
     do_enrich: bool = True,
     do_llm: bool = True,
+    redact_body: bool | None = None,
     audit: AuditLogger | None = None,
     store: Store | None = None,
     vt_client: Any = None,
@@ -142,15 +166,17 @@ def triage_file(
     llm_client: Any = None,
     save_report: bool = True,
     output_dir: str | Path | None = None,
+    detection_config: DetectionConfig | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[dict[str, Any], Path | None]:
     """Run the full triage pipeline for one .eml file and return (report, report_path)."""
     audit = audit or AuditLogger(settings.audit_log_path, redact_values=settings.secrets())
     store = store if store is not None else Store(settings.db_path, ttl_seconds=settings.cache_ttl_seconds)
+    config = detection_config or load_detection_config(settings.config_dir)
 
     parsed = parse_eml(path)
     iocs = extract_iocs(parsed)
-    findings = run_heuristics(parsed, iocs)
+    findings = run_heuristics(parsed, iocs, detection_config=config)
     score = score_findings(findings)
     for index, finding in enumerate(findings, start=1):
         finding.id = f"H{index}"
@@ -170,16 +196,38 @@ def triage_file(
     for index, result in enumerate(enrichments, start=1):
         result.id = f"E{index}"
 
-    evidence = build_evidence_bundle(parsed, findings, enrichments, score)
+    use_redaction = settings.redact_body if redact_body is None else bool(redact_body)
+    evidence = build_evidence_bundle(
+        parsed,
+        findings,
+        enrichments,
+        score,
+        iocs=iocs,
+        redact_body=use_redaction,
+        detection_config=config,
+    )
     injection_detected = bool(evidence["injection_detected"])
     if do_llm:
         verdict_result: VerdictResult = reason_verdict(
-            evidence, settings, audit, client=llm_client, sleep=sleep
+            evidence,
+            settings,
+            audit,
+            client=llm_client,
+            sleep=sleep,
+            redact_body=use_redaction,
         )
     else:
-        audit.log("gemini.verdict", "disabled", "skipped: reasoning disabled by option")
-        verdict_result = fallback_verdict(evidence, "LLM reasoning disabled by option.")
-    verdict_result = apply_guardrail(verdict_result, findings, enrichments, score)
+        audit.log(
+            f"{settings.llm_provider}.verdict",
+            "disabled",
+            "skipped: reasoning disabled by option",
+        )
+        verdict_result = fallback_verdict(
+            evidence,
+            "LLM reasoning disabled by option.",
+            provider=settings.llm_provider,
+        )
+    verdict_result = apply_guardrail(verdict_result, findings, enrichments, score, config)
 
     report = build_report(
         input_file=str(path),
@@ -190,6 +238,8 @@ def triage_file(
         score=score,
         verdict_result=verdict_result,
         injection_detected=injection_detected,
+        redact_body=use_redaction,
+        detection_config=config,
     )
     case_id = store.save_case(
         input_file=Path(path).name,

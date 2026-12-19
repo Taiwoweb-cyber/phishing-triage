@@ -4,4 +4,5 @@ beautifulsoup4>=4.12
 tldextract>=5.1
 rich>=13.7
 google-genai>=1.0
+PyYAML>=6.0
 pytest>=8.0

@@ -1,0 +1,49 @@
+# Attachment extension lists (without a leading dot, lowercase).
+dangerous_extensions:
+  - exe
+  - scr
+  - com
+  - pif
+  - cpl
+  - msi
+  - jar
+  - bat
+  - cmd
+  - ps1
+  - vbs
+  - vbe
+  - js
+  - jse
+  - wsf
+  - wsh
+  - hta
+  - lnk
+  - iso
+  - img
+  - reg
+  - docm
+  - xlsm
+  - pptm
+  - xlsb
+
+archive_extensions:
+  - zip
+  - rar
+  - 7z
+  - gz
+  - cab
+  - tar
+
+# A filename ending in .<prefix>.<extension> is flagged as a double extension.
+double_extension_prefixes:
+  - pdf
+  - doc
+  - docx
+  - xls
+  - xlsx
+  - ppt
+  - pptx
+  - jpg
+  - jpeg
+  - png
+  - txt

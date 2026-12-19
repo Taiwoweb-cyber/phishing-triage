@@ -110,5 +110,6 @@ class VerdictResult:
     cited_evidence: list[str]
     llm_used: bool
     model: str | None = None
+    provider: str | None = None
     guardrail_override: bool = False
     guardrail_reason: str | None = None

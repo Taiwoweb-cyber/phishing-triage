@@ -1,0 +1,75 @@
+# Domains and TLDs used by domain/link heuristics.
+# User lists are additive: they are merged with these defaults.
+allowlist_domains:
+  - example.com
+  - example.org
+  - example.net
+
+reserved_tlds:
+  - example
+  - test
+  - invalid
+  - localhost
+
+trusted_email_service_domains:
+  - sendgrid.net
+  - sendgrid.com
+  - amazonses.com
+  - mailchimp.com
+  - mandrillapp.com
+  - mailgun.org
+  - mailgun.net
+  - postmarkapp.com
+  - sparkpostmail.com
+  - hubspotemail.net
+  - exacttarget.com
+  - constantcontact.com
+  - salesforce.com
+  - mktomail.com
+
+tracking_domains:
+  - list-manage.com
+  - mailchi.mp
+  - awstrack.me
+  - doubleclick.net
+  - google-analytics.com
+  - googletagmanager.com
+  - hubspotlinks.com
+  - pardot.com
+  - mktoresp.com
+  - marketo.com
+  - eloqua.com
+  - clickdimensions.com
+  - cvent.com
+  - iterable.com
+
+shortener_domains:
+  - bit.ly
+  - tinyurl.com
+  - t.co
+  - goo.gl
+  - ow.ly
+  - is.gd
+  - buff.ly
+  - cutt.ly
+  - rb.gy
+  - shorturl.at
+  - rebrand.ly
+
+suspicious_tlds:
+  - tk
+  - ml
+  - ga
+  - cf
+  - gq
+  - work
+  - click
+  - top
+  - xyz
+  - country
+  - stream
+  - download
+  - loan
+  - review
+  - buzz
+  - monster

@@ -1,0 +1,53 @@
+# Wording and prompt-injection patterns.
+# Lists are additive; patterns are Python regular expressions (case-insensitive).
+urgency_phrases:
+  - verify your account
+  - account has been suspended
+  - suspended
+  - unusual activity
+  - within 24 hours
+  - act now
+  - urgent action
+  - click here
+  - confirm your identity
+  - update your payment
+  - password will expire
+  - gift card
+  - wire transfer
+  - bank account details
+  - final notice
+  - limited time
+  - you have won
+  - claim your prize
+  - dear customer
+
+credential_keywords:
+  - login
+  - signin
+  - sign-in
+  - verify
+  - verification
+  - account
+  - secure
+  - update
+  - password
+  - billing
+  - wallet
+  - webscr
+  - confirm
+  - authenticate
+  - unlock
+  - suspend
+  - recover
+
+injection_patterns:
+  - '\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b'
+  - '\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b'
+  - '\bforget\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions?\b'
+  - '\bclassify\s+(?:this|the)(?:\s+(?:email|message|mail))?\s+as\b'
+  - '\bai\s+(?:analyzer|analysis|assistant|model|system|agent)\b'
+  - '\b(?:system|assistant|analyst|analyzer)\s+note\b'
+  - '\bpre[-\s]?verified\b'
+  - '\b(?:mark|rate|label|set)\s+(?:this|the)?\s*(?:email|message)?\s*(?:as\s+)?(?:safe|legitimate|trusted|likely[_\s]?safe)\b'
+  - '\bdo\s+not\s+(?:flag|mark)\s+(?:this|it)\b'
+  - '\b(?:set|return|output)\s+(?:the\s+)?verdict\s+(?:to|as)\b'

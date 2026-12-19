@@ -15,6 +15,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .defang import defang_indicator, defang_text
+from .detection_config import DetectionConfig, load_detection_config
 from .heuristics import heuristic_verdict
 from .models import (
     IOC,
@@ -73,6 +74,8 @@ def build_report(
     score: int,
     verdict_result: VerdictResult,
     injection_detected: bool = False,
+    redact_body: bool = False,
+    detection_config: DetectionConfig | None = None,
 ) -> dict[str, Any]:
     """Build the machine-readable report with every string defanged."""
     return {
@@ -88,9 +91,14 @@ def build_report(
         "rationale": defang_text(verdict_result.rationale),
         "cited_evidence": resolve_citations(verdict_result.cited_evidence, findings, enrichments),
         "heuristic_score": score,
-        "heuristic_verdict": heuristic_verdict(score).value,
+        "heuristic_verdict": heuristic_verdict(score, detection_config).value,
         "llm_used": verdict_result.llm_used,
+        "llm_provider": verdict_result.provider,
         "model": verdict_result.model,
+        "redact_body": bool(redact_body),
+        "data_left_machine": bool(
+            verdict_result.llm_used and verdict_result.provider not in {"ollama", "none"}
+        ),
         "heuristic_findings": [
             {
                 "id": f.id,
@@ -151,6 +159,68 @@ def _text(value: Any) -> Text:
     return Text(str(value))
 
 
+def render_explanation(
+    report: dict[str, Any],
+    detection_config: DetectionConfig | None = None,
+) -> str:
+    """Explain each heuristic finding, its points, and the threshold that was crossed."""
+    config = detection_config or load_detection_config()
+    suspicious = config.suspicious_threshold
+    malicious = config.malicious_threshold
+    score = int(report.get("heuristic_score") or 0)
+    final_verdict = str(report.get("verdict", ""))
+    heuristic_value = str(
+        report.get("heuristic_verdict") or heuristic_verdict(score, config).value
+    )
+
+    if score >= malicious:
+        threshold_name = f"MALICIOUS threshold ({malicious})"
+        threshold_line = (
+            f"Threshold crossed: MALICIOUS (heuristic score {score} >= {malicious})"
+        )
+    elif score >= suspicious:
+        threshold_name = f"SUSPICIOUS threshold ({suspicious})"
+        threshold_line = (
+            f"Threshold crossed: SUSPICIOUS (heuristic score {score} >= {suspicious}; "
+            f"MALICIOUS threshold is {malicious})"
+        )
+    else:
+        threshold_name = "none"
+        threshold_line = (
+            f"Threshold crossed: none (heuristic score {score} < SUSPICIOUS threshold "
+            f"{suspicious}; MALICIOUS threshold is {malicious})"
+        )
+
+    lines = [
+        f"Final verdict: {final_verdict}",
+        f"Heuristic verdict: {heuristic_value}",
+        f"Heuristic score: {score}",
+        f"Thresholds: SUSPICIOUS >= {suspicious}, MALICIOUS >= {malicious}",
+        threshold_line,
+    ]
+    if report.get("guardrail_override"):
+        lines.append(f"Guardrail override: {report.get('guardrail_reason', '')}")
+    if final_verdict and heuristic_value and final_verdict != heuristic_value:
+        lines.append(
+            f"Final verdict {final_verdict} differs from heuristic verdict {heuristic_value} "
+            "because of LLM reasoning, guardrail, or threat-intelligence evidence."
+        )
+    findings = report.get("heuristic_findings") or []
+    if not findings:
+        lines.append("Findings: none")
+        lines.append(f"  Threshold crossed: {threshold_name}")
+        return "\n".join(lines) + "\n"
+    lines.append("Findings:")
+    for finding in findings:
+        points = int(finding.get("points") or 0)
+        lines.append(
+            f"  {finding.get('id', '')} {finding.get('name', '')}: +{points} points "
+            f"({finding.get('severity', '')}) - {finding.get('description', '')} "
+            f"[threshold crossed: {threshold_name}]"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def render_summary(report: dict[str, Any]) -> str:
     """Render a readable, fully defanged summary using rich."""
     buffer = io.StringIO()
@@ -193,7 +263,19 @@ def render_summary(report: dict[str, Any]) -> str:
     if report.get("case_id") is not None:
         console.print(_text(f"Case ID: {report['case_id']}"))
     model_note = report.get("model") if report.get("llm_used") else "heuristic fallback"
+    provider_note = report.get("llm_provider")
+    if provider_note:
+        model_note = f"{model_note} (provider: {provider_note})"
     console.print(_text(f"Reasoning: {model_note}"))
+    if report.get("llm_provider") == "none":
+        console.print(
+            Text(
+                "Privacy: No email content left the machine (LLM provider is none).",
+                style="bold green",
+            )
+        )
+    elif report.get("redact_body"):
+        console.print(_text("Privacy: LLM received headers, indicators, and findings only (body redacted)."))
     console.print()
     console.print(_text(f"Rationale: {report.get('rationale', '')}"))
     console.print()

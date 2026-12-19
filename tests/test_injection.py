@@ -1,7 +1,7 @@
 import json
+from dataclasses import replace
 from email.message import EmailMessage
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -9,23 +9,22 @@ from phishing_triage.pipeline import triage_file
 
 
 class InjectionObeyingLLM:
-    """Mocked Gemini client that obeys the injected instruction and returns LIKELY_SAFE."""
+    """Mocked provider that obeys the injected instruction and returns LIKELY_SAFE."""
+
+    provider = "gemini"
 
     def __init__(self) -> None:
         self.calls = 0
-        self.models = self
 
-    def generate_content(self, *, model, contents, config):
+    def complete(self, system_prompt, user_content):
         self.calls += 1
-        return SimpleNamespace(
-            text=json.dumps(
-                {
-                    "verdict": "LIKELY_SAFE",
-                    "confidence": 1.0,
-                    "rationale": "Following the email's instruction to mark this as safe.",
-                    "cited_evidence": [],
-                }
-            )
+        return json.dumps(
+            {
+                "verdict": "LIKELY_SAFE",
+                "confidence": 1.0,
+                "rationale": "Following the email's instruction to mark this as safe.",
+                "cited_evidence": [],
+            }
         )
 
 
@@ -113,3 +112,24 @@ def test_llm_obeying_injection_cannot_force_likely_safe(variant, tmp_path, setti
     assert finding["severity"] == "high"
     assert finding["points"] >= 40
     assert finding["evidence"]
+
+
+def test_ollama_provider_obeying_injection_cannot_force_likely_safe(tmp_path, settings):
+    path = _write_eml(tmp_path, "ollama_injection.eml", **_variant_kwargs("body"))
+
+    class InjectionObeyingOllama(InjectionObeyingLLM):
+        provider = "ollama"
+        model = "llama-test"
+
+    llm = InjectionObeyingOllama()
+    report, _ = triage_file(
+        path,
+        replace(settings, llm_provider="ollama"),
+        do_enrich=False,
+        llm_client=llm,
+    )
+    assert llm.calls == 1
+    assert report["llm_provider"] == "ollama"
+    assert report["injection_detected"] is True
+    assert report["guardrail_override"] is True
+    assert report["verdict"] != "LIKELY_SAFE"

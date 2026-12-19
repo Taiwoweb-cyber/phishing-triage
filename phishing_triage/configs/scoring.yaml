@@ -1,0 +1,32 @@
+# Verdict thresholds and per-finding point weights.
+# Weight keys match finding names; override individual keys in your config dir.
+thresholds:
+  suspicious: 20
+  malicious: 60
+
+weights:
+  prompt_injection_attempt: 40
+  lookalike_domain: 35
+  display_name_impersonation: 35
+  missing_authentication_results: 5
+  dmarc_fail: 30
+  spf_fail: 15
+  dkim_fail: 10
+  reply_to_mismatch: 15
+  return_path_mismatch: 15
+  display_name_spoofing: 25
+  display_name_spoofing_domain: 15
+  dangerous_attachment_type: 35
+  double_extension_attachment: 35
+  archive_attachment: 12
+  credential_form_in_body: 35
+  link_text_mismatch: 25
+  ip_literal_url: 20
+  punycode_url: 20
+  url_shortener: 12
+  suspicious_tld: 12
+  credential_keywords_in_url: 8
+  insecure_http_url: 5
+  excessive_subdomains: 10
+  social_engineering_language: 10
+  social_engineering_language_multiple: 15

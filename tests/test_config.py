@@ -1,6 +1,19 @@
 from pathlib import Path
 
-from phishing_triage.config import Settings, load_settings
+import pytest
+
+from phishing_triage.config import (
+    DEFAULT_LLM_PROVIDER,
+    DEFAULT_OLLAMA_MODEL,
+    Settings,
+    load_settings,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_llm_env(monkeypatch):
+    for name in ("LLM_PROVIDER", "OLLAMA_MODEL", "OLLAMA_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_load_settings_from_env(monkeypatch):
@@ -8,12 +21,25 @@ def test_load_settings_from_env(monkeypatch):
     monkeypatch.setenv("URLHAUS_AUTH_KEY", "uh-secret")
     monkeypatch.setenv("GEMINI_API_KEY", "gm-secret")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-test-model")
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_MODEL", "llama-test-model")
     settings = load_settings()
     assert settings.vt_api_key == "vt-secret"
     assert settings.urlhaus_auth_key == "uh-secret"
     assert settings.gemini_api_key == "gm-secret"
     assert settings.gemini_model == "gemini-test-model"
+    assert settings.llm_provider == "ollama"
+    assert settings.ollama_model == "llama-test-model"
     assert set(settings.secrets()) == {"vt-secret", "uh-secret", "gm-secret"}
+
+
+def test_load_settings_llm_provider_normalizes_and_fails_closed(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", " None ")
+    settings = load_settings()
+    assert settings.llm_provider == "none"
+    monkeypatch.setenv("LLM_PROVIDER", "unexpected-provider")
+    settings = load_settings()
+    assert settings.llm_provider == "none"
 
 
 def test_load_settings_blank_keys_become_none(monkeypatch):
@@ -24,11 +50,21 @@ def test_load_settings_blank_keys_become_none(monkeypatch):
     assert settings.urlhaus_auth_key is None
     assert settings.gemini_api_key is None
     assert settings.gemini_model == "gemini-3.5-flash-lite"
+    assert settings.llm_provider == DEFAULT_LLM_PROVIDER
+    assert settings.ollama_model == DEFAULT_OLLAMA_MODEL
+    assert settings.redact_body is False
     assert settings.secrets() == []
 
 
 def test_load_settings_from_env_file(tmp_path: Path, monkeypatch):
-    for name in ("VT_API_KEY", "URLHAUS_AUTH_KEY", "GEMINI_API_KEY", "GEMINI_MODEL"):
+    for name in (
+        "VT_API_KEY",
+        "URLHAUS_AUTH_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "LLM_PROVIDER",
+        "OLLAMA_MODEL",
+    ):
         monkeypatch.delenv(name, raising=False)
     env_file = tmp_path / ".env"
     env_file.write_text("VT_API_KEY=file-vt\nURLHAUS_AUTH_KEY=file-uh\n", encoding="utf-8")
