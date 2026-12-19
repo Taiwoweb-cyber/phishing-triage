@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import time
 from pathlib import Path
@@ -16,9 +17,11 @@ from phishing_triage.service import (
     ServiceConfig,
     ServiceConfigError,
     ServiceResponse,
+    TriageRequestHandler,
     TriageService,
     create_server,
     dispatch_request,
+    is_authorized,
     load_service_token,
     resolve_service_host,
     resolve_service_max_upload_bytes,
@@ -162,16 +165,23 @@ def test_service_defaults_use_loopback():
 
 
 def test_service_environment_overrides(monkeypatch):
-    monkeypatch.setenv("SERVICE_HOST", "127.0.0.1")
     monkeypatch.setenv("SERVICE_PORT", "9123")
     monkeypatch.setenv("SERVICE_MAX_UPLOAD_BYTES", "2048")
     monkeypatch.setenv("SERVICE_REQUEST_TIMEOUT", "4.5")
-    assert resolve_service_host() == "127.0.0.1"
+    assert resolve_service_host() == DEFAULT_SERVICE_HOST
     assert resolve_service_port() == 9123
     assert resolve_service_max_upload_bytes() == 2048
     assert resolve_service_request_timeout() == 4.5
     assert resolve_service_port(9999) == 9999
     assert resolve_service_host("127.0.0.2") == "127.0.0.2"
+
+
+def test_service_host_requires_explicit_flag_to_leave_loopback(monkeypatch):
+    monkeypatch.setenv("SERVICE_HOST", "0.0.0.0")
+    assert resolve_service_host() == DEFAULT_SERVICE_HOST
+    assert resolve_service_host("") == DEFAULT_SERVICE_HOST
+    assert resolve_service_host("   ") == DEFAULT_SERVICE_HOST
+    assert resolve_service_host(" 0.0.0.0 ") == "0.0.0.0"
 
 
 def test_service_rejects_invalid_environment_values(monkeypatch):
@@ -259,8 +269,119 @@ def test_serve_cli_wires_configuration_without_binding(
     assert config.do_llm is False
     assert config.token == "cli-secret-token"
     assert "http://127.0.0.1:8123" in captured.out
+    assert "Warning" not in captured.err
     assert "cli-secret-token" not in captured.out
     assert "cli-secret-token" not in captured.err
+
+
+def test_serve_cli_ignores_service_host_env_without_explicit_flag(
+    tmp_path: Path, monkeypatch, capsys
+):
+    monkeypatch.setenv("SERVICE_TOKEN", "cli-secret-token")
+    monkeypatch.setenv("SERVICE_HOST", "0.0.0.0")
+    captured_config: dict[str, ServiceConfig] = {}
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 8123)
+
+        def serve_forever(self) -> None:
+            return None
+
+        def server_close(self) -> None:
+            return None
+
+    def fake_create_server(config: ServiceConfig) -> FakeServer:
+        config.validate()
+        captured_config["config"] = config
+        return FakeServer()
+
+    monkeypatch.setattr("phishing_triage.cli.create_server", fake_create_server)
+    code = main(
+        [
+            "serve",
+            "--no-enrich",
+            "--no-llm",
+            "--output-dir",
+            str(tmp_path / "data"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured_config["config"].host == DEFAULT_SERVICE_HOST
+    assert "Warning" not in captured.err
+    assert "Warning" not in captured.out
+
+
+def test_serve_cli_warns_for_explicit_non_loopback_host(
+    tmp_path: Path, monkeypatch, capsys
+):
+    monkeypatch.setenv("SERVICE_TOKEN", "cli-secret-token")
+    captured_config: dict[str, ServiceConfig] = {}
+
+    class FakeServer:
+        server_address = ("0.0.0.0", 8123)
+
+        def serve_forever(self) -> None:
+            return None
+
+        def server_close(self) -> None:
+            return None
+
+    def fake_create_server(config: ServiceConfig) -> FakeServer:
+        config.validate()
+        captured_config["config"] = config
+        return FakeServer()
+
+    monkeypatch.setattr("phishing_triage.cli.create_server", fake_create_server)
+    code = main(
+        [
+            "serve",
+            "--no-enrich",
+            "--no-llm",
+            "--host",
+            "0.0.0.0",
+            "--output-dir",
+            str(tmp_path / "data"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured_config["config"].host == "0.0.0.0"
+    assert "Warning" in captured.err
+    assert "0.0.0.0" in captured.err
+    assert "TLS-terminating reverse proxy" in captured.err
+    assert "cli-secret-token" not in captured.out
+    assert "cli-secret-token" not in captured.err
+
+
+def test_is_authorized_uses_constant_time_comparison():
+    calls: list[tuple[bytes, bytes]] = []
+    real_compare = hmac.compare_digest
+
+    def spy(left: bytes, right: bytes) -> bool:
+        calls.append((left, right))
+        return real_compare(left, right)
+
+    import phishing_triage.service as service_module
+
+    service_module.hmac.compare_digest = spy
+    try:
+        assert is_authorized(_auth("test-service-token"), "test-service-token") is True
+        assert is_authorized(_auth("wrong-token"), "test-service-token") is False
+        assert is_authorized({}, "test-service-token") is False
+    finally:
+        service_module.hmac.compare_digest = real_compare
+    assert len(calls) == 2
+
+
+def test_request_handler_suppresses_access_logs(capsys):
+    handler = object.__new__(TriageRequestHandler)
+    handler.log_message(
+        "POST /triage %s", "UNIQUE_BODY_MARKER_98765 super-secret-service-token-98765"
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
 
 
 def test_serve_cli_rejects_invalid_service_environment(

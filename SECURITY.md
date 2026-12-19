@@ -142,7 +142,8 @@ reconfigured.
 **Controls**
 
 - The service refuses to start unless `SERVICE_TOKEN` is set and non-empty.
-- It binds to `127.0.0.1` by default and requires `Authorization: Bearer <SERVICE_TOKEN>` on
+- It binds to `127.0.0.1` by default; only an explicit `--host` flag can bind elsewhere, and
+  doing so prints a warning. It requires `Authorization: Bearer <SERVICE_TOKEN>` on
   `POST /triage`; token comparison uses a constant-time comparison.
 - Request bodies and decoded `.eml` content are bounded by an upload size limit (default 5
   MiB) and requests use a configurable timeout (default 30 seconds) for both socket I/O and
@@ -154,6 +155,9 @@ reconfigured.
 - Access logging is suppressed and errors return generic JSON messages; email bodies,
   request headers, and the service token are never logged or included in responses. Pipeline
   audit logging remains defanged and redacts configured API keys.
+- The Docker image runs as the unprivileged `app` user. Documentation warns that exposing the
+  service port beyond localhost requires a TLS-terminating reverse proxy, firewall rules, and
+  additional authentication.
 
 **Residual risks**
 

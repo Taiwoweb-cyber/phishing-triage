@@ -28,7 +28,6 @@ from .detection_config import DetectionConfig, load_detection_config
 from .pipeline import triage_file
 
 SERVICE_TOKEN_ENV_VAR = "SERVICE_TOKEN"
-SERVICE_HOST_ENV_VAR = "SERVICE_HOST"
 SERVICE_PORT_ENV_VAR = "SERVICE_PORT"
 SERVICE_MAX_UPLOAD_BYTES_ENV_VAR = "SERVICE_MAX_UPLOAD_BYTES"
 SERVICE_REQUEST_TIMEOUT_ENV_VAR = "SERVICE_REQUEST_TIMEOUT"
@@ -127,9 +126,12 @@ def load_service_token() -> str:
 
 
 def resolve_service_host(explicit: str | None = None) -> str:
-    """Resolve the bind host, defaulting to loopback."""
-    raw = explicit if explicit is not None else os.getenv(SERVICE_HOST_ENV_VAR)
-    return raw.strip() if raw and raw.strip() else DEFAULT_SERVICE_HOST
+    """Resolve the bind host, defaulting to loopback unless --host is passed explicitly."""
+    if explicit is not None:
+        cleaned = explicit.strip()
+        if cleaned:
+            return cleaned
+    return DEFAULT_SERVICE_HOST
 
 
 def resolve_service_port(explicit: int | None = None) -> int:
