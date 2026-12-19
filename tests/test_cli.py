@@ -8,7 +8,14 @@ from phishing_triage.cli import main
 
 @pytest.fixture(autouse=True)
 def _blank_keys(monkeypatch):
-    for name in ("VT_API_KEY", "URLHAUS_AUTH_KEY", "GEMINI_API_KEY", "GEMINI_MODEL"):
+    for name in (
+        "VT_API_KEY",
+        "URLHAUS_AUTH_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "PHISHING_TRIAGE_DATA_DIR",
+        "PHISHING_TRIAGE_OUTPUT_DIR",
+    ):
         monkeypatch.setenv(name, "")
 
 
@@ -93,3 +100,31 @@ def test_cli_history_empty(tmp_path: Path, capsys):
     code = main(_args(tmp_path, None, "--history"))
     assert code == 0
     assert "No cases recorded" in capsys.readouterr().out
+
+
+def test_cli_output_dir_holds_cache_reports_and_audit(phishing_eml: Path, tmp_path: Path, capsys):
+    data_dir = tmp_path / "chosen-data"
+    code = main(
+        [
+            str(phishing_eml),
+            "--output-dir", str(data_dir),
+            "--no-enrich",
+            "--no-llm",
+        ]
+    )
+    capsys.readouterr()
+    assert code == 0
+    assert (data_dir / "phishing_triage.sqlite").is_file()
+    assert (data_dir / "audit.jsonl").is_file()
+    assert list(data_dir.glob("report_*.json"))
+
+
+def test_cli_data_dir_env_override(phishing_eml: Path, tmp_path: Path, monkeypatch, capsys):
+    data_dir = tmp_path / "env-data"
+    monkeypatch.setenv("PHISHING_TRIAGE_DATA_DIR", str(data_dir))
+    code = main([str(phishing_eml), "--no-enrich", "--no-llm"])
+    capsys.readouterr()
+    assert code == 0
+    assert (data_dir / "phishing_triage.sqlite").is_file()
+    assert (data_dir / "audit.jsonl").is_file()
+    assert list(data_dir.glob("report_*.json"))

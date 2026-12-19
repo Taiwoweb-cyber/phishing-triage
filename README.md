@@ -17,6 +17,35 @@ This project triages `.eml` files as untrusted data. It extracts indicators with
 them, scores deterministic heuristics, looks up reputation data through APIs, asks an LLM for
 reasoning over structured evidence, and enforces a minimum verdict supported by hard evidence.
 
+## Quick start
+
+```bash
+pipx install git+https://github.com/Taiwoweb-cyber/phishing-triage.git
+phishing-triage path/to/email.eml
+```
+
+If `pipx` is not installed, install it with `python3 -m pip install --user pipx && pipx
+ensurepath`. The installed command reads optional settings from environment variables or a
+`.env` file in the current directory and writes its cache, JSON reports, and audit log to
+`./phishing-triage-data` by default. Override that directory with `--output-dir DIR` or the
+`PHISHING_TRIAGE_DATA_DIR` environment variable.
+
+### Docker
+
+Build an image and triage a mounted email file. The container runs as a non-root user. The
+`.env` file is passed at runtime with `--env-file` and is never copied into the image; emails
+are mounted at runtime under `/data` and are never baked into the image.
+
+```bash
+docker build -t phishing-triage .
+docker run --rm --env-file .env -v "$PWD:/data" phishing-triage /data/email.eml
+```
+
+The optional `.env` file supplies API keys as environment variables. Omit `--env-file .env` if
+you want a fully offline run (optionally adding `--no-enrich --no-llm` to the container
+arguments). Runtime cache, reports, and audit logs are written inside the container unless you
+mount or override the data directory.
+
 ## Features
 
 - Static, offline `.eml` parsing (MIME headers, plain text, HTML text, links, forms, comments)
@@ -86,8 +115,11 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env` in your editor and fill in only the API keys you want to use. `.env` is ignored by
-git and must never be committed. All keys are optional:
+Edit `.env` in your editor and fill in only the API keys you want to use. `.env` is loaded from
+the current working directory, is ignored by git, and must never be committed. Runtime data
+(SQLite cache/case history, JSON reports, and the audit log) is written to
+`./phishing-triage-data` by default; choose another directory with `--output-dir DIR` or
+`PHISHING_TRIAGE_DATA_DIR`. All keys are optional:
 
 - Without `VT_API_KEY` or `URLHAUS_AUTH_KEY`, enrichment entries are marked `skipped`.
 - Without `GEMINI_API_KEY`, LLM reasoning is skipped and the heuristic fallback verdict is used.
@@ -141,9 +173,9 @@ Useful options:
 | `--json` | Print the full defanged JSON report to stdout. |
 | `--no-enrich` | Skip VirusTotal and URLhaus lookups. |
 | `--no-llm` | Skip Gemini reasoning and use the heuristic fallback. |
-| `--output-dir DIR` | Write JSON reports under `DIR` instead of `reports/`. |
-| `--db PATH` | Override the SQLite cache/history database path. |
-| `--audit-log PATH` | Override the JSONL audit log path. |
+| `--output-dir DIR` | Directory for the SQLite cache/history, JSON reports, and audit log (default `./phishing-triage-data`). |
+| `--db PATH` | Override only the SQLite cache/history database path. |
+| `--audit-log PATH` | Override only the JSONL audit log path. |
 | `--history` | List recent triaged cases. |
 | `--history-limit N` | Limit history rows shown (default 20). |
 | `--show-case ID` | Print the stored JSON report for a case. |

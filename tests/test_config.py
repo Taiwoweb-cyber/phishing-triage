@@ -45,3 +45,66 @@ def test_settings_defaults(tmp_path: Path):
     assert settings.cache_ttl_seconds > 0
     assert settings.max_indicators_per_type > 0
     assert settings.secrets() == []
+    assert settings.data_dir == Path("phishing-triage-data")
+    assert settings.db_path == Path("phishing-triage-data/phishing_triage.sqlite")
+    assert settings.audit_log_path == Path("phishing-triage-data/audit.jsonl")
+    assert settings.reports_dir == Path("phishing-triage-data")
+
+    custom = Settings(data_dir=tmp_path / "custom")
+    assert custom.db_path == tmp_path / "custom" / "phishing_triage.sqlite"
+    assert custom.audit_log_path == tmp_path / "custom" / "audit.jsonl"
+    assert custom.reports_dir == tmp_path / "custom"
+
+
+def test_load_settings_default_data_dir(tmp_path: Path, monkeypatch):
+    for name in (
+        "VT_API_KEY",
+        "URLHAUS_AUTH_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "PHISHING_TRIAGE_DATA_DIR",
+        "PHISHING_TRIAGE_OUTPUT_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    settings = load_settings()
+    assert settings.data_dir == Path("phishing-triage-data")
+    assert settings.db_path == Path("phishing-triage-data/phishing_triage.sqlite")
+    assert settings.audit_log_path == Path("phishing-triage-data/audit.jsonl")
+    assert settings.reports_dir == Path("phishing-triage-data")
+
+
+def test_load_settings_reads_dotenv_in_cwd_and_data_dir(tmp_path: Path, monkeypatch):
+    for name in (
+        "VT_API_KEY",
+        "URLHAUS_AUTH_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "PHISHING_TRIAGE_DATA_DIR",
+        "PHISHING_TRIAGE_OUTPUT_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(
+        "GEMINI_MODEL=model-from-cwd\nPHISHING_TRIAGE_DATA_DIR=./chosen-data\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    settings = load_settings()
+    assert settings.gemini_model == "model-from-cwd"
+    assert settings.data_dir == Path("chosen-data")
+    assert settings.db_path == Path("chosen-data/phishing_triage.sqlite")
+    assert settings.audit_log_path == Path("chosen-data/audit.jsonl")
+    assert settings.reports_dir == Path("chosen-data")
+
+
+def test_load_settings_data_dir_env_override(tmp_path: Path, monkeypatch):
+    for name in ("PHISHING_TRIAGE_DATA_DIR", "PHISHING_TRIAGE_OUTPUT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    data_dir = tmp_path / "env-data"
+    monkeypatch.setenv("PHISHING_TRIAGE_DATA_DIR", str(data_dir))
+    settings = load_settings()
+    assert settings.data_dir == data_dir
+    assert settings.db_path == data_dir / "phishing_triage.sqlite"
+    assert settings.audit_log_path == data_dir / "audit.jsonl"
+    assert settings.reports_dir == data_dir

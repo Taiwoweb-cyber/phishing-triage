@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phishing-triage"
+version = "0.1.0"
+description = "Static, evidence-based triage for suspicious .eml files with enrichment and LLM guardrails."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Phishing Triage contributors"},
+]
+keywords = ["phishing", "email", "security", "triage", "ioc"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "python-dotenv>=1.0",
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+    "tldextract>=5.1",
+    "rich>=13.7",
+    "google-genai>=1.0",
+    "pytest>=8.0",
+]
+
+[project.scripts]
+phishing-triage = "phishing_triage.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["phishing_triage*"]
+
+[tool.setuptools.package-data]
+phishing_triage = ["data/*.json"]
