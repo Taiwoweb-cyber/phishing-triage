@@ -98,6 +98,11 @@ class EnrichmentResult:
     summary: str
     details: dict[str, Any] = field(default_factory=dict)
     id: str = ""
+    points: int = 0
+    hard_evidence: bool = False
+    allowlisted: bool = False
+    email_delivery: bool = False
+    low_confidence: bool = False
 
 
 @dataclass
@@ -113,3 +118,5 @@ class VerdictResult:
     provider: str | None = None
     guardrail_override: bool = False
     guardrail_reason: str | None = None
+    llm_escalated: bool = False
+    llm_note: str | None = None

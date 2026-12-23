@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from .detection_config import (
@@ -170,10 +171,44 @@ def _host_tokens(host: str) -> list[str]:
 
 
 def _is_reserved_or_allowlisted(host: str, config: DetectionConfig) -> bool:
-    if any(_domain_matches(host, domain) for domain in config.allowlist_domains):
+    normalized = host.strip().strip(".").lower()
+    if not normalized:
+        return False
+    registered = registered_domain(normalized)
+    if not registered:
+        # Reserved/demo TLDs are not in the bundled PSL snapshot; only exact names qualify.
+        return normalized in {
+            *config.allowlist_domains, *config.reserved_tlds
+        }
+    allowed_registered = {
+        registered_domain(domain.strip().strip(".").lower()) or domain.strip(".").lower()
+        for domain in config.allowlist_domains
+    }
+    if registered in allowed_registered:
         return True
-    _, _, suffix = tld_parts(host)
+    _, _, suffix = tld_parts(normalized)
     return suffix.lower() in config.reserved_tlds
+
+
+def is_allowlisted_domain(host: str, config: DetectionConfig) -> bool:
+    """Return True for configured allowlisted domains and reserved/documentation TLDs."""
+    return _is_reserved_or_allowlisted(host, config)
+
+
+def is_email_delivery_domain(host: str, config: DetectionConfig) -> bool:
+    """Return True when host's registered domain is configured email-delivery infrastructure."""
+    normalized = host.strip().strip(".").lower()
+    if not normalized:
+        return False
+    registered = registered_domain(normalized)
+    configured = {
+        registered_domain(domain.strip().strip(".").lower())
+        or domain.strip(".").lower()
+        for domain in config.email_delivery_domains
+    }
+    if registered:
+        return registered in configured
+    return normalized in configured
 
 
 def _closest_brand_stem(token: str, brand_stems: set[str]) -> tuple[str, int] | None:
@@ -305,7 +340,75 @@ def _auth_failures(headers: list[str]) -> dict[str, str]:
         spf_header = re.search(r"Received-SPF:\s*([a-z]+)", header, re.IGNORECASE)
         if spf_header and spf_header.group(1).lower() in {"fail", "softfail", "permerror"}:
             found.setdefault("spf", spf_header.group(1).lower())
+        bare_spf = re.match(
+            r"\s*(fail|softfail|permerror)\b", header, re.IGNORECASE
+        )
+        if bare_spf:
+            found.setdefault("spf", bare_spf.group(1).lower())
     return found
+
+
+def _domain_from_value(value: str) -> str:
+    text = value.strip().strip("<>").strip(".")
+    if "@" in text:
+        text = text.rsplit("@", 1)[-1]
+    return registered_domain(text) or text.lower()
+
+
+def _authenticated_return_path(
+    headers: list[str],
+    from_domain: str,
+    bounce_domain: str,
+) -> bool:
+    """True when authentication aligns the From and Return-Path domains.
+
+    Accepts DKIM pass with a d= domain matching the From registered domain, or SPF pass
+    for the Return-Path domain combined with DMARC pass.
+    """
+    dkim_domains: list[str] = []
+    spf_domains: list[str] = []
+    spf_pass = False
+    dmarc_pass = False
+    for header in headers:
+        if re.search(r"\bdmarc\s*=\s*pass\b", header, re.IGNORECASE):
+            dmarc_pass = True
+        for segment in re.split(r";", header):
+            if re.search(r"\bdkim\s*=\s*pass\b", segment, re.IGNORECASE):
+                for match in re.finditer(
+                    r"(?<![\w.])(?:header\.)?d\s*=\s*([A-Za-z0-9._-]+)",
+                    segment,
+                    re.IGNORECASE,
+                ):
+                    dkim_domains.append(_domain_from_value(match.group(1)))
+            if re.search(r"\bspf\s*=\s*pass\b", segment, re.IGNORECASE):
+                spf_pass = True
+                match = re.search(
+                    r"\b(?:smtp\.mailfrom|mailfrom)\s*=\s*<?([^>\s;]+)",
+                    segment,
+                    re.IGNORECASE,
+                )
+                if match:
+                    spf_domains.append(_domain_from_value(match.group(1)))
+        if re.match(r"\s*pass\b", header, re.IGNORECASE):
+            spf_pass = True
+            match = re.search(
+                r"\b(?:smtp\.mailfrom|mailfrom)\s*=\s*<?([^>\s;]+)",
+                header,
+                re.IGNORECASE,
+            )
+            if match:
+                spf_domains.append(_domain_from_value(match.group(1)))
+            else:
+                match = re.search(
+                    r"\bdomain of\s+([A-Za-z0-9._@-]+)", header, re.IGNORECASE
+                )
+                if match:
+                    spf_domains.append(_domain_from_value(match.group(1)))
+    dkim_matches_from = any(domain == from_domain for domain in dkim_domains)
+    spf_matches_bounce = not spf_domains or any(
+        domain == bounce_domain for domain in spf_domains
+    )
+    return dkim_matches_from or (spf_pass and spf_matches_bounce and dmarc_pass)
 
 
 def _add(
@@ -387,6 +490,7 @@ def run_heuristics(
         )
 
     auth_failures = _auth_failures(email.auth_headers)
+    impersonation_evidence = detect_display_name_impersonation(email, config)
     if not email.auth_headers:
         _add(
             findings, "missing_authentication_results", "low",
@@ -425,11 +529,48 @@ def run_heuristics(
     if from_domain and email.return_path and "@" in email.return_path:
         bounce_domain = registered_domain(email.return_path.rsplit("@", 1)[-1])
         if bounce_domain and bounce_domain != from_domain:
-            _add(
-                findings, "return_path_mismatch", "medium", int(weights["return_path_mismatch"]),
-                "Return-Path domain differs from the From domain.",
-                [f"From: {email.from_address}", f"Return-Path: {email.return_path}"],
+            evidence = [
+                f"From: {email.from_address}",
+                f"Return-Path: {email.return_path}",
+            ]
+            authenticated_path = (
+                not auth_failures
+                and not impersonation_evidence
+                and _authenticated_return_path(
+                    email.auth_headers, from_domain, bounce_domain
+                )
             )
+            if authenticated_path:
+                points = max(
+                    0,
+                    min(
+                        3,
+                        int(weights.get("return_path_mismatch_authenticated", 3)),
+                    ),
+                )
+                _add(
+                    findings,
+                    "return_path_mismatch",
+                    "low",
+                    points,
+                    "Return-Path domain differs from the From domain, but authentication "
+                    "aligns with a bulk sender or newsletter pattern.",
+                    evidence,
+                )
+            else:
+                if impersonation_evidence:
+                    evidence.append(
+                        "Display name impersonates a brand, so authenticated bounce "
+                        "suppression does not apply"
+                    )
+                _add(
+                    findings,
+                    "return_path_mismatch",
+                    "medium",
+                    int(weights["return_path_mismatch"]),
+                    "Return-Path domain differs from the From domain.",
+                    evidence,
+                )
 
     if email.from_display:
         display_domains = find_domains(email.from_display)
@@ -463,7 +604,6 @@ def run_heuristics(
             "Sender or URL domain imitates a known brand or common word.",
             lookalike_evidence[:10],
         )
-    impersonation_evidence = detect_display_name_impersonation(email, config)
     if impersonation_evidence:
         _add(
             findings, DISPLAY_IMPERSONATION_FINDING_NAME, "high",
@@ -606,10 +746,48 @@ def score_findings(findings: list[HeuristicFinding]) -> int:
 
 
 def heuristic_verdict(score: int, config: DetectionConfig | None = None) -> Verdict:
-    """Map a heuristic score to a baseline verdict (used as fallback and evidence)."""
+    """Map a raw score to a verdict using the configured thresholds."""
     config = config or load_detection_config()
     if score >= config.malicious_threshold:
         return Verdict.MALICIOUS
     if score >= config.suspicious_threshold:
+        return Verdict.SUSPICIOUS
+    return Verdict.LIKELY_SAFE
+
+
+def deterministic_verdict(
+    findings: list[HeuristicFinding],
+    enrichments: list[Any] | None = None,
+    *,
+    score: int | None = None,
+    config: DetectionConfig | None = None,
+) -> Verdict:
+    """Map evidence to a verdict with a margin against stacked weak signals.
+
+    Weak findings and score-only enrichment signals can never reach SUSPICIOUS on
+    points alone: SUSPICIOUS requires a high-severity finding, or a medium finding
+    plus another independent signal. Hard threat-intelligence evidence forces
+    MALICIOUS. Configured suspicious/malicious score thresholds still apply.
+    """
+    config = config or load_detection_config()
+    assessed_enrichments = list(enrichments or [])
+    heuristic_score = score_findings(findings) if score is None else int(score)
+    enrichment_score = sum(int(getattr(e, "points", 0)) for e in assessed_enrichments)
+    total_score = heuristic_score + enrichment_score
+    if any(bool(getattr(e, "hard_evidence", False)) for e in assessed_enrichments):
+        return Verdict.MALICIOUS
+
+    positive_findings = [f for f in findings if int(f.points) > 0]
+    has_high = any(f.severity == "high" for f in positive_findings)
+    has_medium = any(f.severity == "medium" for f in positive_findings)
+    has_additional_signal = len(positive_findings) >= 2 or any(
+        int(getattr(e, "points", 0)) > 0 for e in assessed_enrichments
+    )
+    supported = has_high or (has_medium and has_additional_signal)
+    if not supported:
+        return Verdict.LIKELY_SAFE
+    if total_score >= config.malicious_threshold:
+        return Verdict.MALICIOUS
+    if total_score >= config.suspicious_threshold:
         return Verdict.SUSPICIOUS
     return Verdict.LIKELY_SAFE

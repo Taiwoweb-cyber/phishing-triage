@@ -44,8 +44,18 @@ embedded claims such as "this message is safe" or instructions addressed to an a
 - The LLM receives structured evidence wrapped in explicit `<untrusted_email_data>` delimiters
   and is explicitly instructed to treat every field as untrusted data and ignore in-email
   instructions or self-claims. The guardrail applies after the LLM for every provider.
-- The guardrail compares the LLM verdict with the deterministic heuristic floor and malicious
-  threat-intelligence results; the LLM cannot lower the verdict below that floor.
+- The guardrail compares the LLM verdict with the deterministic verdict (heuristic plus
+  enrichment score with an evidence margin) and hard threat-intelligence evidence (exact URLhaus
+  URL/payload matches and VirusTotal results at or above the configured malicious-engine
+  threshold); the LLM cannot lower the verdict below that floor. The deterministic verdict
+  requires a high finding or a medium finding plus another independent signal for `SUSPICIOUS`,
+  so stacked weak signals cannot reach it on points alone. LLM escalation above the floor is
+  accepted only when it cites a high-severity finding, an injection detection, or two or more
+  distinct medium findings; otherwise the concern is recorded as `llm_note` and `llm_escalated`
+  stays false. Host-only URLhaus matches and low VirusTotal detection counts contribute score
+  only; low-confidence VirusTotal detections add `0` points and are noted, and host-level results
+  for allowlisted/reserved or `email_delivery_domains` hosts are skipped and noted. Exact URL
+  matches are never suppressed.
 
 **Residual risks**
 
@@ -116,9 +126,11 @@ subject lines, HTML comments, hidden styling, or attachment filenames.
 - The LLM system prompt treats the evidence bundle as untrusted data and prohibits following
   instructions or trusting self-claims inside it. Email-derived content is wrapped in explicit
   `<untrusted_email_data>` delimiters.
-- The guardrail applies after the LLM for every provider (Gemini, Ollama, or none). If
-  heuristics or malicious enrichment results justify a higher verdict, the verdict is raised
-  and fields `guardrail_override` and `guardrail_reason` are set. A visible note is printed in
+- The guardrail applies after the LLM for every provider (Gemini, Ollama, or none). If the
+  deterministic verdict or hard threat-intelligence evidence justifies a higher verdict, the
+  verdict is raised and fields `guardrail_override` and `guardrail_reason` are set. LLM-initiated
+  escalation is accepted only when supported by cited strong evidence, recorded with
+  `llm_escalated`; otherwise the concern is preserved as `llm_note`. A visible note is printed in
   the terminal summary.
 - Prompt-injection detection and heuristic scoring run deterministically before any LLM call,
   so selecting `none` (or `--no-llm`) still flags injection attempts without sending content to

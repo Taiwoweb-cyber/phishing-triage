@@ -49,7 +49,8 @@ setting:
   list entry, set that weight to `0`.
 - **Brands** merge by brand name (case-insensitive). Adding a brand with an existing name
   appends its new `keywords`/`domains`; a new brand name is appended as a new brand.
-- **`thresholds` and `weights`** merge per key: only the keys you provide are overridden.
+- **`thresholds`, `weights`, `min_malicious_engines`, and `min_suspicious_engines`** merge per key:
+  only the keys you provide are overridden.
 - **`digit_substitutions` and `letter_substitutions`** merge per key: a key you provide
   replaces that key's mapping; other default substitutions remain.
 - Multiple files in one config directory are merged in sorted filename order.
@@ -66,8 +67,9 @@ Error: invalid configuration: ./my-config/scoring.yaml: malicious threshold (60)
 
 Validation checks include YAML syntax, top-level mapping shape, unknown setting names, list
 types and non-empty strings, domain/TLD/extension syntax, required brand name and domains,
-positive integer thresholds with `suspicious < malicious`, non-negative integer weights with
-known finding names, valid substitution mappings, and valid regular expressions in
+positive integer thresholds with `suspicious < malicious`, integer
+`min_malicious_engines >= 2`, integer `min_suspicious_engines >= 1`, non-negative integer weights
+with known finding names, valid substitution mappings, and valid regular expressions in
 `injection_patterns`.
 
 ## Settings reference
@@ -125,6 +127,14 @@ tracking_domains:
   - list-manage.com
   - mandrillapp.com
 
+email_delivery_domains:
+  - amazonses.com
+  - sendgrid.net
+  - mailchimp.com
+  - mandrillapp.com
+  - mailgun.org
+  - sparkpostmail.com
+
 shortener_domains:
   - bit.ly
   - tinyurl.com
@@ -135,16 +145,25 @@ suspicious_tlds:
 ```
 
 - `allowlist_domains`: domains (and their subdomains) where brand-list exact/edit-distance
-  lookalike checks are skipped. Add your own company's domains here to prevent internal
-  domains from triggering brand lookalike findings. Substitution checks still apply to
-  allowlisted domains.
+  lookalike checks are skipped and host-level threat-intelligence escalation is suppressed
+  (with an `allowlisted domain` note in the report). Add your own company's domains here to
+  prevent internal domains from triggering brand lookalike findings or host-only reputation
+  false positives. Substitution checks still apply, and exact URL matches remain hard evidence.
+  Bundled defaults include documentation domains (`example.com`, `example.org`, `example.net`)
+  and a small set of high-traffic legitimate domains.
 - `reserved_tlds`: TLD labels (without a leading dot) treated as non-real/reserved for
-  brand-list checks, for example `example`, `test`, `invalid`, `localhost`.
+  brand-list checks and host-level threat-intelligence escalation, for example `example`,
+  `test`, `invalid`, `localhost`.
 - `trusted_email_service_domains`: domains/subdomains of legitimate email delivery services.
   Links and sender domains on these hosts skip lookalike checks, link-text/destination
   mismatch checks, and credential-keyword-in-path checks.
 - `tracking_domains`: click-tracking and marketing redirect domains. Treated like
   `trusted_email_service_domains` for link false-positive suppression.
+- `email_delivery_domains`: bulk-sending, ESP, and click-tracking infrastructure domains (and
+  their subdomains). Host- and domain-level VirusTotal/URLhaus results for these hosts add `0`
+  points and are marked `email_delivery: true` with an `email delivery infrastructure` note.
+  Exact URL URLhaus matches are not suppressed and still escalate. Matching uses the tldextract
+  registered domain, never substring matching.
 - `shortener_domains`: registered domains flagged by the `url_shortener` finding.
 - `suspicious_tlds`: TLD labels flagged by `suspicious_tld`.
 
@@ -233,6 +252,10 @@ thresholds:
   suspicious: 20
   malicious: 60
 
+# VirusTotal results below these minimums add 0 points (low-confidence, ignored).
+min_malicious_engines: 5
+min_suspicious_engines: 5  # combined malicious + suspicious detections
+
 weights:
   prompt_injection_attempt: 40
   lookalike_domain: 35
@@ -243,6 +266,7 @@ weights:
   dkim_fail: 10
   reply_to_mismatch: 15
   return_path_mismatch: 15
+  return_path_mismatch_authenticated: 3
   display_name_spoofing: 25
   display_name_spoofing_domain: 15
   dangerous_attachment_type: 35
@@ -265,9 +289,19 @@ weights:
 - `thresholds.malicious`: minimum heuristic score for `MALICIOUS` (default `60`).
   Both must be positive integers and `suspicious < malicious`. Thresholds also propagate to
   the guardrail floor, LLM fallback verdict, and report `heuristic_verdict`.
+- `min_malicious_engines`: minimum VirusTotal malicious-engine count that counts as hard
+  evidence (default `5`, must be an integer `>= 2`). At or above this count, the result adds
+  `virustotal_malicious_engines` points and forces `MALICIOUS`. Below the malicious minimum,
+  malicious+suspicious detections are combined against `min_suspicious_engines` (default `5`,
+  integer `>= 1`): at or above it the result adds `virustotal_low_detections` score only;
+  below both minimums it adds `0` points and the report notes
+  `low-confidence detection, ignored`. Legacy aliases `vt_malicious_engine_threshold`,
+  `vt_malicious_threshold`, `virustotal_malicious_threshold`, and
+  `virustotal_malicious_engine_threshold` map to `min_malicious_engines`.
 - Top-level shorthand `suspicious_threshold` / `malicious_threshold` and a `scoring` mapping
   with nested `thresholds`/`weights` are also accepted.
-- `weights`: points added for each heuristic finding. Every key must be a known finding name:
+- `weights`: points added for each heuristic finding or enrichment result. Every key must be a
+  known finding name or enrichment weight:
 
 | Weight key | Default | Finding |
 | --- | ---: | --- |
@@ -279,7 +313,8 @@ weights:
 | `spf_fail` | 15 | SPF failed/softfailed/permerror |
 | `dkim_fail` | 10 | DKIM failed/softfailed/permerror |
 | `reply_to_mismatch` | 15 | Reply-To domain differs from From domain |
-| `return_path_mismatch` | 15 | Return-Path domain differs from From domain |
+| `return_path_mismatch` | 15 | Return-Path domain differs from From domain when authentication fails/is absent or the display name impersonates a brand |
+| `return_path_mismatch_authenticated` | 3 | Return-Path domain differs from From domain but DKIM passes for the From domain, or SPF+DMARC pass for a legitimate bulk sender |
 | `display_name_spoofing` | 25 | Display name contains an email from another domain |
 | `display_name_spoofing_domain` | 15 | Display name mentions another domain |
 | `dangerous_attachment_type` | 35 | Executable/macro-enabled attachment extension |
@@ -296,6 +331,40 @@ weights:
 | `excessive_subdomains` | 10 | Three or more subdomain labels |
 | `social_engineering_language` | 10 | One or two urgency phrases matched |
 | `social_engineering_language_multiple` | 15 | Three or more urgency phrases matched |
+
+Enrichment weights are reported per enrichment item as `points`/`weight` and combined with
+the heuristic score for the guardrail floor:
+
+| Enrichment weight key | Default | Behavior |
+| --- | ---: | --- |
+| `urlhaus_exact_match` | 60 | Exact URL or payload-hash match; hard evidence forcing `MALICIOUS` |
+| `urlhaus_host_match` | 10 | Host-only match; score only (suppressed for allowlisted/reserved hosts) |
+| `virustotal_malicious_engines` | 60 | Malicious detections at or above `min_malicious_engines`; hard evidence forcing `MALICIOUS` |
+| `virustotal_low_detections` | 5 | Below malicious minimum but combined malicious+suspicious at or above `min_suspicious_engines`; score only |
+
+Results below both minimums are not assigned a weight: they add `0` points and carry the note
+`low-confidence detection, ignored`.
+
+Allowlisted/reserved host-level enrichment results keep their diagnostic row but add `0`
+points and are marked `allowlisted: true` with an `allowlisted domain` note.
+`email_delivery_domains` host- and domain-level results likewise add `0` points and carry an
+`email delivery infrastructure` note. Exact URL URLhaus matches are not suppressed by either
+host category.
+
+### Verdict margin and LLM escalation
+
+The deterministic verdict uses an evidence margin rather than the raw score alone. A
+`SUSPICIOUS` verdict requires either a high-severity finding, or a medium-severity finding plus
+another independent positive signal (a second positive finding or positive enrichment score).
+Stacked low-severity findings and weak enrichment alone never reach `SUSPICIOUS` on points.
+Hard threat-intelligence evidence still forces `MALICIOUS`.
+
+When an LLM returns a higher verdict than the deterministic verdict, the escalation is accepted
+only if the LLM cites a high-severity finding, the prompt-injection finding, or two or more
+distinct medium-severity findings. Otherwise the deterministic verdict is kept and the LLM's
+concern is recorded as `llm_note` with `llm_escalated: false`. Accepted LLM escalations set
+`llm_escalated: true` in the report and evaluation output; `guardrail_override` remains reserved
+for deterministic floor raises.
 
 ## Examples
 
@@ -339,8 +408,8 @@ weights:
   social_engineering_language_multiple: 12
 ```
 
-All other weights remain at their bundled defaults. The new thresholds affect the
-guardrail, fallback verdict, and `--explain` output.
+All other weights remain at their bundled defaults. The new thresholds and enrichment weights
+affect the guardrail, fallback verdict, and `--explain` output.
 
 ### Add urgency or credential wording
 
@@ -361,7 +430,8 @@ injection_patterns:
 ### Explain a verdict
 
 `--explain` prints the heuristic score, the SUSPICIOUS/MALICIOUS thresholds, the threshold
-that was crossed, and each finding with its points (all output remains defanged):
+that was crossed, and each heuristic and enrichment finding with its points/weight (all output
+remains defanged):
 
 ```bash
 phishing-triage samples/sample_phishing.eml --explain --no-enrich --no-llm

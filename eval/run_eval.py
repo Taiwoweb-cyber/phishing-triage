@@ -477,6 +477,8 @@ def _snapshot_report(report: dict[str, Any]) -> dict[str, Any]:
         "heuristic_verdict",
         "guardrail_override",
         "guardrail_reason",
+        "llm_escalated",
+        "llm_note",
         "injection_detected",
         "rationale",
         "cited_evidence",
@@ -516,6 +518,10 @@ def _misclassification_evidence(snapshot: dict[str, Any]) -> list[str]:
         evidence.append(f"rationale: {rationale}")
     if snapshot.get("guardrail_override"):
         evidence.append(f"guardrail override: {snapshot.get('guardrail_reason')}")
+    if snapshot.get("llm_escalated"):
+        evidence.append("llm_escalated=True (LLM raised the deterministic verdict with cited strong evidence)")
+    if snapshot.get("llm_note"):
+        evidence.append(f"llm_note (not applied): {snapshot.get('llm_note')}")
     if snapshot.get("injection_detected"):
         evidence.append("prompt injection detected in email")
 
@@ -721,8 +727,11 @@ def _render_mode_markdown(mode_summary: dict[str, Any]) -> list[str]:
     lines.append("")
 
     if mode_summary["evaluations"]:
-        lines.append("| File | Actual | Predicted | Verdict | Confidence | Heuristic score | LLM used | Guardrail |")
-        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        lines.append(
+            "| File | Actual | Predicted | Verdict | Confidence | Heuristic score | "
+            "LLM used | Guardrail | LLM escalated |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for item in mode_summary["evaluations"]:
             snapshot = item["snapshot"]
             verdict = str(snapshot.get("verdict", ""))
@@ -731,7 +740,8 @@ def _render_mode_markdown(mode_summary: dict[str, Any]) -> list[str]:
             lines.append(
                 f"| {item['filename']} | {item['actual']} | {prediction_class(verdict)} | "
                 f"{verdict} | {confidence_text} | {snapshot.get('heuristic_score')} | "
-                f"{snapshot.get('llm_used')} | {snapshot.get('guardrail_override')} |"
+                f"{snapshot.get('llm_used')} | {snapshot.get('guardrail_override')} | "
+                f"{snapshot.get('llm_escalated', False)} |"
             )
         lines.append("")
 
