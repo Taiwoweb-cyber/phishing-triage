@@ -402,16 +402,34 @@ in SQLite (`eval/eval.sqlite` by default) to reduce repeated API calls. Use `--f
 previous completed checkpoint results, and `--labels`, `--private-labels`, `--samples-dir`,
 `--output`, `--db`, `--checkpoint`, and `--audit-log` to override paths.
 
-## Evaluation results
+## Evaluation
 
-_Placeholder: fill in with aggregate evaluation numbers only (for example, per-mode accuracy,
-precision, recall, and false positive rate). Do not include per-email details, private sample
-content, or raw indicators._
+The development set contains 7 emails (2 phishing, 5 legitimate), evaluated with Gemini
+Flash-Lite, with 269 automated tests.
+
+| Stage | Legitimate emails wrongly flagged |
+| --- | ---: |
+| First lookalike heuristic | 3 of 5 |
+| After adding threat-intel enrichment | 4 of 5 |
+| After weighting threat-intel evidence | 1 of 5 |
+| After authentication-aware Return-Path scoring and email-delivery domain handling | 0 of 5 |
+
+Phishing recall stayed at 100% throughout, and prompt-injection tests pass. Each fix was a
+general rule rather than a per-email exception:
+
+- Domain matching uses registered domains, never substring matching.
+- Threat intelligence separates exact-URL evidence from host-level evidence.
+- Single-engine and other below-threshold detections are ignored as low-confidence noise.
+- Email-delivery infrastructure is treated as a category.
+- Return-Path scoring is authentication-aware.
+- LLM escalation is limited to cases supported by cited evidence.
 
 ## Limitations
 
-This is a triage aid, not a replacement for a security team. The evaluation set is small, so
-treat accuracy figures as indicative. See [SECURITY.md](SECURITY.md) for the threat model and
+The development set is tiny and was used for tuning, so these numbers show the tool works on
+those cases, not how it performs on new mail; a held-out evaluation is the next step. The LLM
+adds explanations and may only escalate the verdict with cited evidence. This is a triage aid,
+not a replacement for a security team. See [SECURITY.md](SECURITY.md) for the threat model and
 responsible-use notes.
 
 - This is static triage, not sandbox detonation. It does not render HTML, execute scripts, open
