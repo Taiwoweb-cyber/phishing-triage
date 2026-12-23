@@ -12,3 +12,7 @@ build/
 .ruff_cache/
 .pytest_cache/
 eval/results_*.md
+eval/labels.holdout*.csv
+eval/results_holdout*.md
+eval/holdout*.sqlite
+eval/holdout*checkpoint*.json
