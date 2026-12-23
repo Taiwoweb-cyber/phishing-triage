@@ -131,9 +131,9 @@ def ioc_rows(report: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def enrichment_rows(report: dict[str, Any]) -> list[dict[str, str]]:
+def enrichment_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Build defanged threat-intelligence table rows."""
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, Any]] = []
     for enrichment in report.get("enrichments") or []:
         if not isinstance(enrichment, dict):
             continue
@@ -145,6 +145,10 @@ def enrichment_rows(report: dict[str, Any]) -> list[dict[str, str]]:
                 "Indicator": _text(enrichment.get("indicator", "")),
                 "Status": _text(enrichment.get("status", "")),
                 "Malicious": "yes" if enrichment.get("malicious") else "no",
+                "Weight": _safe_int(enrichment.get("points", enrichment.get("weight", 0))),
+                "Hard evidence": "yes" if enrichment.get("hard_evidence") else "no",
+                "Allowlisted": "yes" if enrichment.get("allowlisted") else "no",
+                "Email delivery": "yes" if enrichment.get("email_delivery") else "no",
                 "Summary": _text(enrichment.get("summary", "")),
             }
         )
@@ -177,6 +181,10 @@ def render_report(st: Any, report: dict[str, Any]) -> None:
         st.success(banner)
     if report.get("guardrail_override"):
         st.warning(f"Guardrail override: {_text(report.get('guardrail_reason', ''))}")
+    if report.get("llm_escalated"):
+        st.info("LLM escalation accepted based on cited strong evidence.")
+    if report.get("llm_note"):
+        st.warning(f"LLM note (not applied): {_text(report.get('llm_note', ''))}")
     if report.get("injection_detected"):
         st.error(
             "Prompt injection detected: text addressed to an AI/analyzer was ignored and "

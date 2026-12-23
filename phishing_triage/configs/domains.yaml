@@ -4,12 +4,69 @@ allowlist_domains:
   - example.com
   - example.org
   - example.net
+  # High-traffic legitimate domains: suppress host-level threat-intel escalation only.
+  - google.com
+  - gmail.com
+  - microsoft.com
+  - outlook.com
+  - office.com
+  - apple.com
+  - amazon.com
+  - paypal.com
+  - github.com
+  - facebook.com
+  - linkedin.com
+  - wikipedia.org
+  - youtube.com
 
 reserved_tlds:
   - example
   - test
   - invalid
   - localhost
+
+# Bulk-sending and click-tracking infrastructure. Host-level threat-intelligence
+# scoring is skipped for these domains (exact URL matches still escalate).
+email_delivery_domains:
+  - amazonses.com
+  - sendgrid.net
+  - sendgrid.com
+  - mailchimp.com
+  - mailchi.mp
+  - mandrillapp.com
+  - mandrill.net
+  - mailgun.org
+  - mailgun.net
+  - sparkpostmail.com
+  - sparkpost.com
+  - postmarkapp.com
+  - hubspotemail.net
+  - hubspotlinks.com
+  - exacttarget.com
+  - sfmc-content.com
+  - constantcontact.com
+  - salesforce.com
+  - mktomail.com
+  - mktoresp.com
+  - marketo.com
+  - pardot.com
+  - eloqua.com
+  - clickdimensions.com
+  - cvent.com
+  - iterable.com
+  - braze.com
+  - sendinblue.com
+  - brevo.com
+  - mailjet.com
+  - mailjet.net
+  - rsgsv.net
+  - mcsv.net
+  - awstrack.me
+  - list-manage.com
+  - icptrack.com
+  - doubleclick.net
+  - google-analytics.com
+  - googletagmanager.com
 
 trusted_email_service_domains:
   - sendgrid.net

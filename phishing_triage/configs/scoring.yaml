@@ -4,6 +4,11 @@ thresholds:
   suspicious: 20
   malicious: 60
 
+# VirusTotal detections below these minimums are ignored as low-confidence.
+# Malicious detections at or above min_malicious_engines are hard evidence.
+min_malicious_engines: 5
+min_suspicious_engines: 5  # combined malicious + suspicious detections
+
 weights:
   prompt_injection_attempt: 40
   lookalike_domain: 35
@@ -14,6 +19,7 @@ weights:
   dkim_fail: 10
   reply_to_mismatch: 15
   return_path_mismatch: 15
+  return_path_mismatch_authenticated: 3
   display_name_spoofing: 25
   display_name_spoofing_domain: 15
   dangerous_attachment_type: 35
@@ -30,3 +36,7 @@ weights:
   excessive_subdomains: 10
   social_engineering_language: 10
   social_engineering_language_multiple: 15
+  urlhaus_exact_match: 60
+  urlhaus_host_match: 10
+  virustotal_malicious_engines: 60
+  virustotal_low_detections: 5

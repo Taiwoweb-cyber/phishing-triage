@@ -16,7 +16,7 @@ from rich.text import Text
 
 from .defang import defang_indicator, defang_text
 from .detection_config import DetectionConfig, load_detection_config
-from .heuristics import heuristic_verdict
+from .heuristics import deterministic_verdict, heuristic_verdict
 from .models import (
     IOC,
     EnrichmentResult,
@@ -57,7 +57,19 @@ def resolve_citations(
             text = f"{f.severity} {f.name} (+{f.points}): {f.description}"
         elif cited in enrichment_map:
             e = enrichment_map[cited]
-            text = f"{e.provider} {e.indicator_type} {e.indicator}: {e.status} - {e.summary}"
+            tags: list[str] = [f"weight +{e.points}"]
+            if e.hard_evidence:
+                tags.append("hard evidence")
+            if e.allowlisted:
+                tags.append("allowlisted domain")
+            if e.email_delivery:
+                tags.append("email delivery infrastructure")
+            if e.low_confidence:
+                tags.append("low-confidence detection, ignored")
+            text = (
+                f"{e.provider} {e.indicator_type} {e.indicator} "
+                f"({', '.join(tags)}): {e.status} - {e.summary}"
+            )
         else:
             continue
         resolved.append({"id": cited, "text": defang_text(text)})
@@ -78,6 +90,15 @@ def build_report(
     detection_config: DetectionConfig | None = None,
 ) -> dict[str, Any]:
     """Build the machine-readable report with every string defanged."""
+    enrichment_score = sum(int(e.points) for e in enrichments)
+    total_score = score + enrichment_score
+    config = detection_config or load_detection_config()
+    heuristic_value = deterministic_verdict(
+        findings, [], score=score, config=config
+    ).value
+    total_value = deterministic_verdict(
+        findings, enrichments, score=score, config=config
+    ).value
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "input_file": Path(input_file).name,
@@ -87,11 +108,16 @@ def build_report(
         "guardrail_reason": (
             defang_text(verdict_result.guardrail_reason) if verdict_result.guardrail_reason else None
         ),
+        "llm_escalated": bool(verdict_result.llm_escalated),
+        "llm_note": defang_text(verdict_result.llm_note) if verdict_result.llm_note else None,
         "injection_detected": bool(injection_detected),
         "rationale": defang_text(verdict_result.rationale),
         "cited_evidence": resolve_citations(verdict_result.cited_evidence, findings, enrichments),
         "heuristic_score": score,
-        "heuristic_verdict": heuristic_verdict(score, detection_config).value,
+        "enrichment_score": enrichment_score,
+        "total_score": total_score,
+        "heuristic_verdict": heuristic_value,
+        "total_verdict": total_value,
         "llm_used": verdict_result.llm_used,
         "llm_provider": verdict_result.provider,
         "model": verdict_result.model,
@@ -137,6 +163,12 @@ def build_report(
                 "malicious": e.malicious,
                 "summary": defang_text(e.summary),
                 "details": _defang_obj(e.details),
+                "points": int(e.points),
+                "weight": int(e.points),
+                "hard_evidence": bool(e.hard_evidence),
+                "allowlisted": bool(e.allowlisted),
+                "email_delivery": bool(e.email_delivery),
+                "low_confidence": bool(e.low_confidence),
             }
             for e in enrichments
         ],
@@ -173,16 +205,23 @@ def render_explanation(
         report.get("heuristic_verdict") or heuristic_verdict(score, config).value
     )
 
-    if score >= malicious:
+    if heuristic_value == "MALICIOUS" and score >= malicious:
         threshold_name = f"MALICIOUS threshold ({malicious})"
         threshold_line = (
             f"Threshold crossed: MALICIOUS (heuristic score {score} >= {malicious})"
         )
-    elif score >= suspicious:
+    elif heuristic_value == "SUSPICIOUS" and score >= suspicious:
         threshold_name = f"SUSPICIOUS threshold ({suspicious})"
         threshold_line = (
             f"Threshold crossed: SUSPICIOUS (heuristic score {score} >= {suspicious}; "
             f"MALICIOUS threshold is {malicious})"
+        )
+    elif score >= suspicious:
+        threshold_name = "none (evidence margin)"
+        threshold_line = (
+            f"Threshold crossed: none (heuristic score {score} >= {suspicious} but weak "
+            "signals require a high-severity finding or a medium finding plus another "
+            f"independent signal; MALICIOUS threshold is {malicious})"
         )
     else:
         threshold_name = "none"
@@ -198,6 +237,12 @@ def render_explanation(
         f"Thresholds: SUSPICIOUS >= {suspicious}, MALICIOUS >= {malicious}",
         threshold_line,
     ]
+    enrichment_score = int(report.get("enrichment_score") or 0)
+    if enrichment_score:
+        lines.append(f"Enrichment score: {enrichment_score}")
+        total_score = int(report.get("total_score", score + enrichment_score))
+        total_verdict = report.get("total_verdict") or heuristic_verdict(total_score, config).value
+        lines.append(f"Combined score: {total_score} ({total_verdict})")
     if report.get("guardrail_override"):
         lines.append(f"Guardrail override: {report.get('guardrail_reason', '')}")
     if final_verdict and heuristic_value and final_verdict != heuristic_value:
@@ -206,18 +251,34 @@ def render_explanation(
             "because of LLM reasoning, guardrail, or threat-intelligence evidence."
         )
     findings = report.get("heuristic_findings") or []
+    enrichments = report.get("enrichments") or []
     if not findings:
         lines.append("Findings: none")
-        lines.append(f"  Threshold crossed: {threshold_name}")
-        return "\n".join(lines) + "\n"
-    lines.append("Findings:")
-    for finding in findings:
-        points = int(finding.get("points") or 0)
-        lines.append(
-            f"  {finding.get('id', '')} {finding.get('name', '')}: +{points} points "
-            f"({finding.get('severity', '')}) - {finding.get('description', '')} "
-            f"[threshold crossed: {threshold_name}]"
-        )
+    else:
+        lines.append("Findings:")
+        for finding in findings:
+            points = int(finding.get("points") or 0)
+            lines.append(
+                f"  {finding.get('id', '')} {finding.get('name', '')}: +{points} points "
+                f"({finding.get('severity', '')}) - {finding.get('description', '')} "
+                f"[threshold crossed: {threshold_name}]"
+            )
+    if enrichments:
+        lines.append("Enrichment findings:")
+        for item in enrichments:
+            points = int(item.get("points", item.get("weight", 0)) or 0)
+            kind = "hard evidence" if item.get("hard_evidence") else "score only"
+            if item.get("allowlisted"):
+                kind += ", allowlisted domain"
+            if item.get("email_delivery"):
+                kind += ", email delivery infrastructure"
+            if item.get("low_confidence"):
+                kind += ", low-confidence detection, ignored"
+            lines.append(
+                f"  {item.get('id', '')} {item.get('provider', '')} "
+                f"{item.get('indicator_type', '')} {item.get('indicator', '')}: "
+                f"+{points} points ({kind}) - {item.get('summary', '')}"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -251,6 +312,21 @@ def render_summary(report: dict[str, Any]) -> str:
                 "PROMPT INJECTION DETECTED: email text addressed to an AI/analyzer "
                 "was ignored and treated as a phishing indicator.",
                 style="bold red",
+            )
+        )
+    if report.get("llm_escalated"):
+        console.print(
+            Text(
+                "LLM escalation accepted: cited strong evidence supports raising the "
+                "deterministic verdict.",
+                style="bold yellow",
+            )
+        )
+    if report.get("llm_note"):
+        console.print(
+            Panel(
+                Text(f"LLM note (not applied): {report.get('llm_note', '')}"),
+                title="LLM concern",
             )
         )
     console.print(_text(f"File: {report.get('input_file', '')}"))
@@ -321,17 +397,49 @@ def render_summary(report: dict[str, Any]) -> str:
     enrichments = report.get("enrichments") or []
     if enrichments:
         table = Table(title="Threat intelligence")
-        for col in ("ID", "Provider", "Indicator", "Status", "Summary"):
+        for col in ("ID", "Provider", "Indicator", "Status", "Weight", "Hard", "Summary"):
             table.add_column(col)
         for e in enrichments:
+            points = int(e.get("points", e.get("weight", 0)) or 0)
+            hard = "yes" if e.get("hard_evidence") else "no"
+            if e.get("allowlisted"):
+                hard += " (allowlisted domain)"
+            if e.get("email_delivery"):
+                hard += " (email delivery infrastructure)"
             table.add_row(
                 _text(e.get("id", "")),
                 _text(e.get("provider", "")),
                 _text(e.get("indicator", "")),
                 _text(e.get("status", "")),
+                _text(points),
+                _text(hard),
                 _text(e.get("summary", "")),
             )
         console.print(table)
+        delivery = [
+            str(e.get("indicator", ""))
+            for e in enrichments
+            if e.get("email_delivery")
+        ]
+        if delivery:
+            console.print(
+                _text(
+                    "Note: email delivery infrastructure - host-level threat-intelligence "
+                    "scoring skipped for: " + ", ".join(delivery)
+                )
+            )
+        low_confidence = [
+            str(e.get("indicator", ""))
+            for e in enrichments
+            if e.get("low_confidence")
+        ]
+        if low_confidence:
+            console.print(
+                _text(
+                    "Note: low-confidence detection, ignored for: "
+                    + ", ".join(low_confidence)
+                )
+            )
         console.print()
 
     attachments = report.get("attachments") or []

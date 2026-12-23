@@ -90,9 +90,14 @@ Tests use mocked network and LLM calls, including a mocked LLM that obeys an inj
   only. Select with `LLM_PROVIDER` or `--llm-provider`; `--no-llm` is an alias for `none`.
 - Body redaction (`--redact-body`) that sends the LLM only headers, extracted indicators, and
   heuristic findings, never raw email body content or body-derived evidence snippets.
-- Guardrail layer that prevents the LLM from lowering the verdict below the heuristic score
-  or a malicious VirusTotal/URLhaus result, with `guardrail_override` and `guardrail_reason`
-  recorded in the report.
+- Guardrail layer that prevents the LLM from lowering the verdict below the deterministic
+  evidence margin and hard threat-intelligence evidence (exact URLhaus URL/payload matches and
+  VirusTotal results at or above the configurable malicious-engine threshold), with
+  `guardrail_override` and `guardrail_reason` recorded in the report. The deterministic verdict
+  requires a high finding or a medium finding plus another independent signal for `SUSPICIOUS`;
+  stacked weak signals cannot reach it on points alone. Low-confidence VirusTotal detections
+  add `0` points, allowlisted and email-delivery domains skip host-level escalation, and LLM
+  escalation is accepted only when backed by cited strong findings (`llm_escalated`, `llm_note`).
 - Prompt-injection detection surfaced as `injection_detected` and a high-severity finding.
 - Defanged human-readable and JSON output (for example `hxxps://evil[.]example`), case history
   (`--history`, `--show-case`), and a JSONL audit log with secret redaction.

@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
+from phishing_triage.detection_config import load_detection_config
 from phishing_triage.heuristics import (
     DISPLAY_IMPERSONATION_FINDING_NAME,
     LOOKALIKE_FINDING_NAME,
+    is_allowlisted_domain,
     load_brand_config,
     run_heuristics,
 )
@@ -197,6 +199,30 @@ def test_display_name_brand_on_non_brand_domain_flagged():
     assert finding is not None
     assert finding.severity == "high"
     assert any("PayPal" in item for item in finding.evidence)
+
+
+def test_allowlisted_brand_lookalike_sender_still_flagged():
+    config = load_detection_config()
+    assert is_allowlisted_domain("paypal.com", config) is True
+    email = _email(from_address="alerts@paypa1.com")
+    findings = run_heuristics(email, [])
+    finding = _finding(findings, LOOKALIKE_FINDING_NAME)
+    assert finding is not None
+    assert finding.severity == "high"
+    assert any("paypa1.com" in item.lower() for item in finding.evidence)
+    assert any("paypal" in item.lower() for item in finding.evidence)
+
+
+def test_allowlisted_brand_display_name_on_unrelated_domain_still_flagged():
+    config = load_detection_config()
+    assert is_allowlisted_domain("paypal.com", config) is True
+    email = _email(from_display="PayPal", from_address="billing@unrelated-mailer.com")
+    findings = run_heuristics(email, [])
+    finding = _finding(findings, DISPLAY_IMPERSONATION_FINDING_NAME)
+    assert finding is not None
+    assert finding.severity == "high"
+    assert any("PayPal" in item for item in finding.evidence)
+    assert any("unrelated-mailer.com" in item for item in finding.evidence)
 
 
 def test_phishing_sample_flags_brand_impersonation(phishing_eml: Path):

@@ -29,6 +29,7 @@ WEIGHT_KEYS = frozenset(
         "dkim_fail",
         "reply_to_mismatch",
         "return_path_mismatch",
+        "return_path_mismatch_authenticated",
         "display_name_spoofing",
         "display_name_spoofing_domain",
         "dangerous_attachment_type",
@@ -45,6 +46,10 @@ WEIGHT_KEYS = frozenset(
         "excessive_subdomains",
         "social_engineering_language",
         "social_engineering_language_multiple",
+        "urlhaus_exact_match",
+        "urlhaus_host_match",
+        "virustotal_malicious_engines",
+        "virustotal_low_detections",
     }
 )
 
@@ -52,6 +57,7 @@ _LIST_FIELDS = (
     "common_words",
     "allowlist_domains",
     "reserved_tlds",
+    "email_delivery_domains",
     "trusted_email_service_domains",
     "tracking_domains",
     "shortener_domains",
@@ -66,6 +72,7 @@ _LIST_FIELDS = (
 _DOMAIN_LIST_FIELDS = frozenset(
     {
         "allowlist_domains",
+        "email_delivery_domains",
         "trusted_email_service_domains",
         "tracking_domains",
         "shortener_domains",
@@ -95,6 +102,8 @@ _CANONICAL_KEYS = frozenset(
         "letter_substitutions",
         "thresholds",
         "weights",
+        "min_malicious_engines",
+        "min_suspicious_engines",
     }
 )
 _KEY_ALIASES = {
@@ -111,6 +120,11 @@ _FIELD_ALIASES = {
     "urgency_keywords": "urgency_phrases",
     "credential_terms": "credential_keywords",
     "finding_weights": "weights",
+    "vt_malicious_engine_threshold": "min_malicious_engines",
+    "vt_malicious_threshold": "min_malicious_engines",
+    "virustotal_malicious_threshold": "min_malicious_engines",
+    "virustotal_malicious_engine_threshold": "min_malicious_engines",
+    "email_delivery": "email_delivery_domains",
 }
 _DOMAIN_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
@@ -140,6 +154,7 @@ class DetectionConfig:
     common_words: frozenset[str] = frozenset()
     allowlist_domains: frozenset[str] = frozenset()
     reserved_tlds: frozenset[str] = frozenset()
+    email_delivery_domains: frozenset[str] = frozenset()
     trusted_email_service_domains: frozenset[str] = frozenset()
     tracking_domains: frozenset[str] = frozenset()
     shortener_domains: frozenset[str] = frozenset()
@@ -158,9 +173,22 @@ class DetectionConfig:
     )
     suspicious_threshold: int = 20
     malicious_threshold: int = 60
+    min_malicious_engines: int = 5
+    min_suspicious_engines: int = 5
     weights: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
+    @property
+    def vt_malicious_engine_threshold(self) -> int:
+        """Backward-compatible alias for min_malicious_engines."""
+        return self.min_malicious_engines
+
     def __post_init__(self) -> None:
+        if self.min_malicious_engines < 2:
+            default_threshold = load_detection_config().min_malicious_engines
+            object.__setattr__(self, "min_malicious_engines", default_threshold)
+        if self.min_suspicious_engines < 1:
+            default_threshold = load_detection_config().min_suspicious_engines
+            object.__setattr__(self, "min_suspicious_engines", default_threshold)
         if self.weights and self.brands and self.credential_keywords:
             return
         defaults = load_detection_config()
@@ -169,6 +197,7 @@ class DetectionConfig:
             "common_words",
             "allowlist_domains",
             "reserved_tlds",
+            "email_delivery_domains",
             "trusted_email_service_domains",
             "tracking_domains",
             "shortener_domains",
@@ -483,6 +512,14 @@ def _normalize_partial(raw: dict[str, Any], source: str) -> dict[str, Any]:
             normalized["letter_substitutions"] = letters
         elif field == "thresholds":
             normalized["thresholds"] = _normalize_thresholds(value, source)
+        elif field == "min_malicious_engines":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+                raise _error(source, "min_malicious_engines must be an integer >= 2")
+            normalized[field] = value
+        elif field == "min_suspicious_engines":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise _error(source, "min_suspicious_engines must be an integer >= 1")
+            normalized[field] = value
         elif key in {"suspicious_threshold", "malicious_threshold"}:
             normalized.setdefault("thresholds", {})
             normalized["thresholds"][key.split("_", 1)[0]] = _normalize_thresholds(
@@ -581,6 +618,8 @@ def _merge_partial(merged: dict[str, Any], partial: dict[str, Any]) -> None:
             target.update(value)
         elif key in {"thresholds", "weights"}:
             merged.setdefault(key, {}).update(value)
+        elif key in {"min_malicious_engines", "min_suspicious_engines"}:
+            merged[key] = value
         else:
             merged[key] = _ordered_union(merged.get(key, []), value)
 
@@ -611,6 +650,8 @@ def _build_config(raw: dict[str, Any], source: str) -> DetectionConfig:
         "letter_substitutions",
         "thresholds",
         "weights",
+        "min_malicious_engines",
+        "min_suspicious_engines",
     }
     missing = sorted(required_sections - set(raw))
     if missing:
@@ -628,6 +669,12 @@ def _build_config(raw: dict[str, Any], source: str) -> DetectionConfig:
             f"malicious threshold ({malicious}) must be greater than suspicious threshold "
             f"({suspicious})",
         )
+    min_malicious_engines = int(raw["min_malicious_engines"])
+    if min_malicious_engines < 2:
+        raise _error(source, "min_malicious_engines must be an integer >= 2")
+    min_suspicious_engines = int(raw["min_suspicious_engines"])
+    if min_suspicious_engines < 1:
+        raise _error(source, "min_suspicious_engines must be an integer >= 1")
     weights = dict(raw["weights"])
     missing_weights = sorted(WEIGHT_KEYS - set(weights))
     if missing_weights:
@@ -645,6 +692,7 @@ def _build_config(raw: dict[str, Any], source: str) -> DetectionConfig:
         common_words=frozenset(raw["common_words"]),
         allowlist_domains=frozenset(raw["allowlist_domains"]),
         reserved_tlds=frozenset(raw["reserved_tlds"]),
+        email_delivery_domains=frozenset(raw["email_delivery_domains"]),
         trusted_email_service_domains=frozenset(raw["trusted_email_service_domains"]),
         tracking_domains=frozenset(raw["tracking_domains"]),
         shortener_domains=frozenset(raw["shortener_domains"]),
@@ -661,6 +709,8 @@ def _build_config(raw: dict[str, Any], source: str) -> DetectionConfig:
         letter_substitutions=MappingProxyType(dict(raw["letter_substitutions"])),
         suspicious_threshold=suspicious,
         malicious_threshold=malicious,
+        min_malicious_engines=min_malicious_engines,
+        min_suspicious_engines=min_suspicious_engines,
         weights=MappingProxyType({key: int(value) for key, value in weights.items()}),
     )
 

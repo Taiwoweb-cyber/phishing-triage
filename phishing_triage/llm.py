@@ -212,14 +212,18 @@ def fallback_verdict(
     *,
     provider: str | None = None,
 ) -> VerdictResult:
-    """Deterministic verdict from heuristic score, used when the LLM is unavailable."""
-    score = int(evidence.get("heuristic_score", 0))
+    """Deterministic verdict from total weighted score, used when the LLM is unavailable."""
+    score = int(evidence.get("total_score", evidence.get("heuristic_score", 0)))
     findings = evidence.get("heuristic_findings", [])
     enrichments = evidence.get("enrichments", [])
-    citations = [e["id"] for e in enrichments if e.get("malicious")]
+    citations = [
+        e["id"]
+        for e in enrichments
+        if e.get("hard_evidence") or int(e.get("points", 0)) > 0 or e.get("malicious")
+    ]
     citations += [f["id"] for f in findings if f.get("points", 0) > 0][:3]
     verdict = heuristic_verdict(score)
-    evidence_verdict = evidence.get("heuristic_verdict")
+    evidence_verdict = evidence.get("total_verdict") or evidence.get("heuristic_verdict")
     if isinstance(evidence_verdict, str):
         try:
             verdict = Verdict(evidence_verdict)
@@ -228,7 +232,10 @@ def fallback_verdict(
     return VerdictResult(
         verdict=verdict,
         confidence=0.5,
-        rationale=f"{reason} Fallback verdict derived from heuristic score {score}.",
+        rationale=(
+            f"{reason} Fallback verdict derived from heuristic score plus enrichment "
+            f"weighting ({score})."
+        ),
         cited_evidence=citations,
         llm_used=False,
         provider=provider,
