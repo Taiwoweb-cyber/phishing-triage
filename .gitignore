@@ -16,3 +16,4 @@ eval/labels.holdout*.csv
 eval/results_holdout*.md
 eval/holdout*.sqlite
 eval/holdout*checkpoint*.json
+eval/holdout_audit.jsonl
