@@ -19,3 +19,5 @@ eval/holdout*checkpoint*.json
 eval/holdout_audit.jsonl
 samples/*
 !samples/sample_*.eml
+samples/*
+!samples/sample_*.eml
