@@ -404,6 +404,8 @@ previous completed checkpoint results, and `--labels`, `--private-labels`, `--sa
 
 ## Evaluation
 
+### Development set (used for tuning)
+
 The development set contains 7 emails (2 phishing, 5 legitimate), evaluated with Gemini
 Flash-Lite, with 269 automated tests.
 
@@ -414,8 +416,8 @@ Flash-Lite, with 269 automated tests.
 | After weighting threat-intel evidence | 1 of 5 |
 | After authentication-aware Return-Path scoring and email-delivery domain handling | 0 of 5 |
 
-Phishing recall stayed at 100% throughout, and prompt-injection tests pass. Each fix was a
-general rule rather than a per-email exception:
+Phishing recall stayed at 100% on the development set only, and prompt-injection tests pass.
+Each fix was a general rule rather than a per-email exception:
 
 - Domain matching uses registered domains, never substring matching.
 - Threat intelligence separates exact-URL evidence from host-level evidence.
@@ -424,12 +426,26 @@ general rule rather than a per-email exception:
 - Return-Path scoring is authentication-aware.
 - LLM escalation is limited to cases supported by cited evidence.
 
+### Held-out test, round 1
+
+12 emails the rules had never seen (4 phishing/scam, 8 legitimate) from my own inbox were
+evaluated with Gemini Flash-Lite after freezing the rules at git tag `holdout-baseline`, with no
+rule changes afterwards.
+
+| Outcome | Count |
+| --- | ---: |
+| Phishing/scam emails caught | 0 of 4 |
+| Legitimate emails wrongly flagged | 3 of 8 |
+
+The sample is tiny, so counts matter more than percentages. Causes are under investigation.
+
 ## Limitations
 
-The development set is tiny and was used for tuning, so these numbers show the tool works on
-those cases, not how it performs on new mail; a held-out evaluation is the next step. The LLM
-adds explanations and may only escalate the verdict with cited evidence. This is a triage aid,
-not a replacement for a security team. See [SECURITY.md](SECURITY.md) for the threat model and
+The development set is tiny and was used for tuning. Results on the development set should not
+be read as real-world accuracy. Held-out round 1 is done and shows the development numbers do
+not generalise; fixes will be re-tested on a fresh set of emails (round 2). The LLM adds
+explanations and may only escalate the verdict with cited evidence. This is a triage aid, not a
+replacement for a security team. See [SECURITY.md](SECURITY.md) for the threat model and
 responsible-use notes.
 
 - This is static triage, not sandbox detonation. It does not render HTML, execute scripts, open
